@@ -15,6 +15,7 @@ from .menu_data import category_hint, russian_name
 
 PRICE_SCALE = 10_000_000
 MONEY_SCALE = Decimal("100")
+SERVICE_POINT_IDS = {"takeaway": -1, "delivery": -2}
 
 
 def decimal_value(value: Any) -> Decimal:
@@ -232,7 +233,7 @@ class PosService:
         return int(item_id)
 
     def tables(self, active_only: bool = True) -> list[sqlite3.Row]:
-        where = "WHERE t.is_active = 1" if active_only else ""
+        where = "WHERE t.id > 0 AND t.is_active = 1" if active_only else "WHERE t.id > 0"
         with self.db.read() as connection:
             return connection.execute(
                 f"""SELECT t.*, o.id AS order_id, o.total_minor
@@ -281,10 +282,49 @@ class PosService:
             service_pct = self._setting_from(connection, "service_pct", "10")
             cursor = connection.execute(
                 """INSERT INTO orders
-                   (table_id, status, service_pct, opened_at) VALUES (?, 'open', ?, ?)""",
+                   (table_id, order_type, status, service_pct, opened_at)
+                   VALUES (?, 'dine_in', 'open', ?, ?)""",
                 (table_id, service_pct, now_iso()),
             )
             return int(cursor.lastrowid)
+
+    def open_external_order(
+        self,
+        order_type: str,
+        customer_name: str = "",
+        customer_phone: str = "",
+        delivery_address: str = "",
+        notes: str = "",
+    ) -> int:
+        if order_type not in SERVICE_POINT_IDS:
+            raise ValueError("Некорректный тип заказа")
+        customer_name = customer_name.strip()
+        customer_phone = customer_phone.strip()
+        delivery_address = delivery_address.strip()
+        notes = notes.strip()
+        if order_type == "delivery" and not delivery_address:
+            raise ValueError("Для доставки укажите адрес")
+        with self.db.transaction() as connection:
+            cursor = connection.execute(
+                """INSERT INTO orders
+                   (table_id, order_type, customer_name, customer_phone, delivery_address,
+                    notes, status, service_pct, opened_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'open', '0', ?)""",
+                (
+                    SERVICE_POINT_IDS[order_type], order_type, customer_name, customer_phone,
+                    delivery_address, notes, now_iso(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def external_orders(self) -> list[sqlite3.Row]:
+        with self.db.read() as connection:
+            return connection.execute(
+                """SELECT o.*, t.name_tj AS table_tj, t.name_ru AS table_ru
+                   FROM orders o JOIN dining_tables t ON t.id = o.table_id
+                   WHERE o.status = 'open' AND o.order_type IN ('takeaway', 'delivery')
+                   ORDER BY o.opened_at, o.id"""
+            ).fetchall()
 
     def order_details(self, order_id: int) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
         with self.db.read() as connection:
@@ -359,10 +399,20 @@ class PosService:
                 (payment_method, now_iso(), order_id),
             )
 
+    def cancel_order(self, order_id: int) -> None:
+        with self.db.transaction() as connection:
+            self._require_open_order(connection, order_id)
+            connection.execute(
+                "UPDATE orders SET status = 'cancelled', closed_at = ? WHERE id = ?",
+                (now_iso(), order_id),
+            )
+
     def kitchen_items(self) -> list[sqlite3.Row]:
         with self.db.read() as connection:
             return connection.execute(
-                """SELECT i.*, t.name_tj AS table_tj, t.name_ru AS table_ru
+                """SELECT i.*, o.order_type, o.customer_name, o.customer_phone,
+                          o.delivery_address, o.notes,
+                          t.name_tj AS table_tj, t.name_ru AS table_ru
                    FROM order_items i
                    JOIN orders o ON o.id = i.order_id
                    JOIN dining_tables t ON t.id = o.table_id
@@ -413,13 +463,31 @@ class PosService:
                           COALESCE(SUM(o.total_minor), 0) AS total_minor
                    FROM dining_tables t
                    LEFT JOIN orders o ON o.table_id = t.id AND o.status = 'paid'
+                                      AND o.order_type = 'dine_in'
+                   WHERE t.id > 0
                    GROUP BY t.id, t.name_tj, t.name_ru, t.sort_order
                    HAVING COUNT(o.id) > 0
                    ORDER BY t.sort_order, t.id"""
             ).fetchall()
 
+    def report_order_type_rows(self) -> list[sqlite3.Row]:
+        with self.db.read() as connection:
+            return connection.execute(
+                """SELECT order_type, COUNT(*) AS orders_count,
+                          COALESCE(SUM(subtotal_minor), 0) AS subtotal_minor,
+                          COALESCE(SUM(service_minor), 0) AS service_minor,
+                          COALESCE(SUM(total_minor), 0) AS total_minor
+                   FROM orders WHERE status = 'paid'
+                   GROUP BY order_type
+                   ORDER BY CASE order_type
+                       WHEN 'dine_in' THEN 1 WHEN 'takeaway' THEN 2 ELSE 3 END"""
+            ).fetchall()
+
     def report_orders(
-        self, day: str | None = None, table_id: int | None = None
+        self,
+        day: str | None = None,
+        table_id: int | None = None,
+        order_type: str | None = None,
     ) -> list[sqlite3.Row]:
         parameters: list[Any] = []
         filters: list[str] = []
@@ -429,10 +497,15 @@ class PosService:
         if table_id is not None:
             filters.append("o.table_id = ?")
             parameters.append(table_id)
+        if order_type is not None:
+            filters.append("o.order_type = ?")
+            parameters.append(order_type)
         extra_filter = "" if not filters else "AND " + " AND ".join(filters)
         with self.db.read() as connection:
             return connection.execute(
-                f"""SELECT o.id, o.opened_at, o.closed_at, o.payment_method,
+                f"""SELECT o.id, o.order_type, o.customer_name, o.customer_phone,
+                           o.delivery_address, o.notes,
+                           o.opened_at, o.closed_at, o.payment_method,
                            o.subtotal_minor, o.service_minor, o.total_minor,
                            t.id AS table_id, t.name_tj AS table_tj, t.name_ru AS table_ru
                     FROM orders o
@@ -470,6 +543,7 @@ class PosService:
     def export_reports(self, path: Path, language: str) -> Path:
         rows, totals = self.report_rows()
         table_rows = self.report_table_rows()
+        type_rows = self.report_order_type_rows()
         all_orders = self.report_orders()
         labels = {
             "tj": ["Сана", "Фармоишҳо", "Фурӯш", "Хизматрасонӣ", "Ҳамагӣ"],
@@ -524,12 +598,40 @@ class PosService:
         table_sheet.freeze_panes = "A2"
         table_sheet.auto_filter.ref = table_sheet.dimensions
 
+        type_sheet = workbook.create_sheet("Навъҳо" if language == "tj" else "По типам")
+        type_labels = {
+            "tj": ["Навъи фармоиш", "Фармоишҳо", "Фурӯш", "Хизматрасонӣ", "Ҳамагӣ"],
+            "ru": ["Тип заказа", "Заказы", "Продажи", "Обслуживание", "Итого"],
+        }[language if language in {"tj", "ru"} else "tj"]
+        type_names = {
+            "tj": {"dine_in": "Дар толор", "takeaway": "Бо худ", "delivery": "Расонидан"},
+            "ru": {"dine_in": "В зале", "takeaway": "С собой", "delivery": "Доставка"},
+        }[language if language in {"tj", "ru"} else "tj"]
+        type_sheet.append(type_labels)
+        for row in type_rows:
+            type_sheet.append([
+                type_names.get(row["order_type"], row["order_type"]), row["orders_count"],
+                float(Decimal(row["subtotal_minor"]) / 100),
+                float(Decimal(row["service_minor"]) / 100),
+                float(Decimal(row["total_minor"]) / 100),
+            ])
+        for cell in type_sheet[1]:
+            cell.font = openpyxl.styles.Font(bold=True, color="FFFFFF")
+            cell.fill = openpyxl.styles.PatternFill("solid", fgColor="1F755E")
+        for column in ("C", "D", "E"):
+            for cell in type_sheet[column][1:]:
+                cell.number_format = "0.00"
+        for column, width in {"A": 24, "B": 14, "C": 16, "D": 20, "E": 16}.items():
+            type_sheet.column_dimensions[column].width = width
+        type_sheet.freeze_panes = "A2"
+        type_sheet.auto_filter.ref = type_sheet.dimensions
+
         details_sheet = workbook.create_sheet(
-            "Фармоишҳои мизҳо" if language == "tj" else "Заказы по столам"
+            "Фармоишҳо" if language == "tj" else "Заказы"
         )
         detail_labels = {
-            "tj": ["Миз", "Фармоиш №", "Кушода шуд", "Пардохт шуд", "Пардохт", "Фурӯш", "Хизматрасонӣ", "Ҳамагӣ"],
-            "ru": ["Стол", "Заказ №", "Открыт", "Оплачен", "Оплата", "Продажи", "Обслуживание", "Итого"],
+            "tj": ["Навъ", "Миз", "Фармоиш №", "Муштарӣ", "Телефон", "Суроға", "Эзоҳ", "Кушода шуд", "Пардохт шуд", "Пардохт", "Фурӯш", "Хизматрасонӣ", "Ҳамагӣ"],
+            "ru": ["Тип", "Стол", "Заказ №", "Клиент", "Телефон", "Адрес", "Комментарий", "Открыт", "Оплачен", "Оплата", "Продажи", "Обслуживание", "Итого"],
         }[language if language in {"tj", "ru"} else "tj"]
         details_sheet.append(detail_labels)
         payment_names = {
@@ -538,7 +640,9 @@ class PosService:
         }[language if language in {"tj", "ru"} else "tj"]
         for order in all_orders:
             details_sheet.append([
+                type_names.get(order["order_type"], order["order_type"]),
                 order["table_tj"] if language == "tj" else order["table_ru"], order["id"],
+                order["customer_name"], order["customer_phone"], order["delivery_address"], order["notes"],
                 order["opened_at"], order["closed_at"], payment_names.get(order["payment_method"], "—"),
                 float(Decimal(order["subtotal_minor"]) / 100),
                 float(Decimal(order["service_minor"]) / 100),
@@ -547,10 +651,13 @@ class PosService:
         for cell in details_sheet[1]:
             cell.font = openpyxl.styles.Font(bold=True, color="FFFFFF")
             cell.fill = openpyxl.styles.PatternFill("solid", fgColor="1F755E")
-        for column in ("F", "G", "H"):
+        for column in ("K", "L", "M"):
             for cell in details_sheet[column][1:]:
                 cell.number_format = "0.00"
-        for column, width in {"A": 20, "B": 14, "C": 28, "D": 28, "E": 16, "F": 16, "G": 20, "H": 16}.items():
+        for column, width in {
+            "A": 18, "B": 18, "C": 12, "D": 20, "E": 18, "F": 30, "G": 26,
+            "H": 25, "I": 25, "J": 16, "K": 16, "L": 20, "M": 16,
+        }.items():
             details_sheet.column_dimensions[column].width = width
         details_sheet.freeze_panes = "A2"
         details_sheet.auto_filter.ref = details_sheet.dimensions

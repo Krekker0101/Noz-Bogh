@@ -13,7 +13,7 @@ from typing import Iterator
 from .config import BACKUP_DIR, DATABASE_PATH, ensure_directories
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def now_iso() -> str:
@@ -127,6 +127,12 @@ class Database:
                 CREATE TABLE IF NOT EXISTS orders (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     table_id INTEGER NOT NULL REFERENCES dining_tables(id),
+                    order_type TEXT NOT NULL DEFAULT 'dine_in'
+                        CHECK (order_type IN ('dine_in', 'takeaway', 'delivery')),
+                    customer_name TEXT NOT NULL DEFAULT '',
+                    customer_phone TEXT NOT NULL DEFAULT '',
+                    delivery_address TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'paid', 'cancelled')),
                     service_pct TEXT NOT NULL,
                     subtotal_minor INTEGER NOT NULL DEFAULT 0,
@@ -137,8 +143,6 @@ class Database:
                     closed_at TEXT
                 );
 
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_order_per_table
-                    ON orders(table_id) WHERE status = 'open';
                 CREATE INDEX IF NOT EXISTS idx_orders_closed ON orders(status, closed_at);
 
                 CREATE TABLE IF NOT EXISTS order_items (
@@ -177,6 +181,21 @@ class Database:
             menu_columns = {row[1] for row in connection.execute("PRAGMA table_info(menu_items)")}
             if "is_pinned" not in menu_columns:
                 connection.execute("ALTER TABLE menu_items ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+            order_columns = {row[1] for row in connection.execute("PRAGMA table_info(orders)")}
+            for column, definition in (
+                ("order_type", "TEXT NOT NULL DEFAULT 'dine_in'"),
+                ("customer_name", "TEXT NOT NULL DEFAULT ''"),
+                ("customer_phone", "TEXT NOT NULL DEFAULT ''"),
+                ("delivery_address", "TEXT NOT NULL DEFAULT ''"),
+                ("notes", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in order_columns:
+                    connection.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+            connection.execute("DROP INDEX IF EXISTS idx_one_open_order_per_table")
+            connection.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_order_per_table
+                   ON orders(table_id) WHERE status = 'open' AND order_type = 'dine_in'"""
+            )
             if connection.execute("SELECT COUNT(*) FROM schema_meta").fetchone()[0] == 0:
                 connection.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
             else:
@@ -186,6 +205,7 @@ class Database:
             self._create_default_admin(connection)
             self._create_default_categories(connection)
             self._create_default_tables(connection)
+            self._create_service_points(connection)
 
     @staticmethod
     def _create_default_admin(connection: sqlite3.Connection) -> None:
@@ -224,6 +244,14 @@ class Database:
         connection.executemany(
             "INSERT INTO dining_tables(name_tj, name_ru, sort_order) VALUES (?, ?, ?)",
             [(f"Мизи {number}", f"Стол {number}", number) for number in range(1, 13)],
+        )
+
+    @staticmethod
+    def _create_service_points(connection: sqlite3.Connection) -> None:
+        connection.executemany(
+            """INSERT OR IGNORE INTO dining_tables
+               (id, name_tj, name_ru, sort_order, is_active) VALUES (?, ?, ?, ?, 0)""",
+            [(-1, "Бо худ", "С собой", -2), (-2, "Расонидан", "Доставка", -1)],
         )
 
     def backup(self) -> Path:

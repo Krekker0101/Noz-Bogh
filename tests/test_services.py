@@ -127,6 +127,51 @@ class ServiceTests(unittest.TestCase):
         self.service.pay_order(order_id, "cash")
         self.assertEqual(self.service.kitchen_items(), [])
 
+    def test_takeaway_and_delivery_orders_work_concurrently(self) -> None:
+        takeaway_one = self.service.open_external_order("takeaway", "Фарид", "+992100000001")
+        takeaway_two = self.service.open_external_order("takeaway", "Меҳрубон", "+992100000002")
+        delivery = self.service.open_external_order(
+            "delivery", "Зуҳро", "+992100000003", "к. Рӯдакӣ 10", "Занги дарро пахш кунед"
+        )
+        self.assertEqual(len(self.service.external_orders()), 3)
+        self.assertEqual(len({takeaway_one, takeaway_two, delivery}), 3)
+        for order_id in (takeaway_one, takeaway_two, delivery):
+            self.service.add_order_item(order_id, self.item_id(1), "1")
+        order, _ = self.service.order_details(delivery)
+        self.assertEqual(order["order_type"], "delivery")
+        self.assertEqual(order["delivery_address"], "к. Рӯдакӣ 10")
+        self.assertEqual(order["service_pct"], "0")
+        self.assertEqual(order["service_minor"], 0)
+        kitchen = self.service.kitchen_items()
+        self.assertEqual({row["order_type"] for row in kitchen}, {"takeaway", "delivery"})
+
+    def test_external_orders_are_reported_by_type_not_as_tables(self) -> None:
+        order_id = self.service.open_external_order(
+            "delivery", "Саид", "+992900000000", "хиёбони Исмоили Сомонӣ 1"
+        )
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        self.service.pay_order(order_id, "card")
+        self.assertEqual(self.service.report_table_rows(), [])
+        type_rows = self.service.report_order_type_rows()
+        self.assertEqual(len(type_rows), 1)
+        self.assertEqual(type_rows[0]["order_type"], "delivery")
+        self.assertEqual(type_rows[0]["orders_count"], 1)
+        reported = self.service.report_orders(order_type="delivery")
+        self.assertEqual(reported[0]["customer_name"], "Саид")
+        self.assertEqual(reported[0]["delivery_address"], "хиёбони Исмоили Сомонӣ 1")
+
+    def test_delivery_requires_an_address(self) -> None:
+        with self.assertRaises(ValueError):
+            self.service.open_external_order("delivery", "Муштарӣ", "+992900000000")
+
+    def test_external_order_can_be_cancelled(self) -> None:
+        order_id = self.service.open_external_order("takeaway", "Муштарӣ")
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        self.service.cancel_order(order_id)
+        self.assertEqual(self.service.external_orders(), [])
+        self.assertEqual(self.service.kitchen_items(), [])
+        self.assertEqual(self.service.report_orders(), [])
+
     def test_admin_can_change_own_login_and_password(self) -> None:
         user = self.service.authenticate("admin", "admin")
         self.assertIsNotNone(user)
@@ -159,9 +204,29 @@ class ServiceTests(unittest.TestCase):
         workbook = openpyxl.load_workbook(destination, read_only=True)
         self.assertEqual(workbook.active.cell(1, 1).value, "Сана")
         self.assertIn("Мизҳо", workbook.sheetnames)
-        self.assertIn("Фармоишҳои мизҳо", workbook.sheetnames)
+        self.assertIn("Навъҳо", workbook.sheetnames)
+        self.assertIn("Фармоишҳо", workbook.sheetnames)
         self.assertEqual(workbook["Мизҳо"].cell(2, 2).value, 1)
-        self.assertEqual(workbook["Фармоишҳои мизҳо"].cell(2, 2).value, order_id)
+        self.assertEqual(workbook["Навъҳо"].cell(2, 1).value, "Дар толор")
+        self.assertEqual(workbook["Фармоишҳо"].cell(2, 3).value, order_id)
+        workbook.close()
+
+    def test_delivery_details_are_exported_to_excel(self) -> None:
+        order_id = self.service.open_external_order(
+            "delivery", "Мадина", "+992901112233", "Душанбе, Рӯдакӣ 20", "Ошёнаи 2"
+        )
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        self.service.pay_order(order_id, "cash")
+        destination = Path(self.temp.name) / "delivery-report.xlsx"
+        self.service.export_reports(destination, "tj")
+        import openpyxl
+        workbook = openpyxl.load_workbook(destination, read_only=True)
+        detail = workbook["Фармоишҳо"]
+        self.assertEqual(detail.cell(2, 1).value, "Расонидан")
+        self.assertEqual(detail.cell(2, 4).value, "Мадина")
+        self.assertEqual(detail.cell(2, 5).value, "+992901112233")
+        self.assertEqual(detail.cell(2, 6).value, "Душанбе, Рӯдакӣ 20")
+        self.assertEqual(detail.cell(2, 7).value, "Ошёнаи 2")
         workbook.close()
 
 

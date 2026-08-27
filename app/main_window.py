@@ -5,7 +5,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from .branding import active_icon, active_logo_path, apply_branding
-from .config import APP_NAME
+from .config import APP_NAME, APP_VERSION
 from .i18n import tr
 from .pages import DataBus, HallPage, KitchenPage, OrderPage, ReportsPage, SettingsPage
 from .services import PosService
@@ -125,7 +125,7 @@ class MainWindow(QMainWindow):
         self.language_button.setObjectName("LanguageButton")
         self.language_button.clicked.connect(self.toggle_language)
         layout.addWidget(self.language_button)
-        version = QLabel("v1.0 · LOCAL")
+        version = QLabel(f"v{APP_VERSION.rsplit('.', 1)[0]} · LOCAL")
         version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         version.setStyleSheet("color: #79a995; font-size: 11px; padding-top: 8px;")
         layout.addWidget(version)

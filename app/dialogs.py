@@ -40,6 +40,52 @@ def display_timestamp(value: str | None) -> str:
         return value
 
 
+class ExternalOrderDialog(QDialog):
+    def __init__(self, language: str, order_type: str, parent=None) -> None:
+        super().__init__(parent)
+        self.language = language
+        self.order_type = order_type
+        self.setWindowTitle(tr(language, order_type))
+        self.setMinimumWidth(460)
+        root = QVBoxLayout(self)
+        title = QLabel(tr(language, order_type))
+        title.setObjectName("PageTitle")
+        root.addWidget(title)
+        form = QFormLayout()
+        self.customer_name = QLineEdit()
+        self.customer_name.setPlaceholderText(tr(language, "optional"))
+        self.customer_phone = QLineEdit()
+        self.customer_phone.setPlaceholderText(tr(language, "optional"))
+        self.delivery_address = QLineEdit()
+        if order_type != "delivery":
+            self.delivery_address.setVisible(False)
+        self.notes = QLineEdit()
+        self.notes.setPlaceholderText(tr(language, "optional"))
+        form.addRow(tr(language, "customer_name"), self.customer_name)
+        form.addRow(tr(language, "customer_phone"), self.customer_phone)
+        if order_type == "delivery":
+            form.addRow(tr(language, "delivery_address"), self.delivery_address)
+        form.addRow(tr(language, "notes"), self.notes)
+        root.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr(language, "create_order"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr(language, "cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def values(self) -> tuple[str, str, str, str, str]:
+        return (
+            self.order_type,
+            self.customer_name.text(),
+            self.customer_phone.text(),
+            self.delivery_address.text(),
+            self.notes.text(),
+        )
+
+
 class OrderHistoryDialog(QDialog):
     def __init__(
         self,
@@ -50,6 +96,7 @@ class OrderHistoryDialog(QDialog):
         *,
         table_id: int | None = None,
         table_name: str | None = None,
+        order_type: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.service = service
@@ -63,10 +110,12 @@ class OrderHistoryDialog(QDialog):
         title.setObjectName("PageTitle")
         root.addWidget(title)
 
-        self.orders = service.report_orders(day, table_id)
-        self.orders_table = QTableWidget(0, 6)
+        self.orders = service.report_orders(day, table_id, order_type)
+        self.orders_table = QTableWidget(0, 8)
         self.orders_table.setHorizontalHeaderLabels([
-            "№", tr(language, "table"), tr(language, "opened_time"), tr(language, "paid_time"),
+            "№", tr(language, "order_type"), tr(language, "table"),
+            tr(language, "customer"),
+            tr(language, "opened_time"), tr(language, "paid_time"),
             tr(language, "payment"), tr(language, "total"),
         ])
         self.orders_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -77,8 +126,15 @@ class OrderHistoryDialog(QDialog):
         self.orders_table.setRowCount(len(self.orders))
         for row_index, order in enumerate(self.orders):
             payment = tr(language, order["payment_method"]) if order["payment_method"] else "—"
+            customer = " · ".join(
+                value for value in (
+                    order["customer_name"], order["customer_phone"], order["delivery_address"]
+                ) if value
+            ) or "—"
             values = [
-                order["id"], order["table_tj"] if language == "tj" else order["table_ru"],
+                order["id"], tr(language, order["order_type"]),
+                order["table_tj"] if language == "tj" else order["table_ru"],
+                customer,
                 display_timestamp(order["opened_at"]), display_timestamp(order["closed_at"]),
                 payment, f"{order['total_minor'] / 100:.2f}",
             ]

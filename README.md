@@ -53,6 +53,16 @@ The application is designed for restaurants, cafés, canteens, food courts, and 
 - tables with no paid orders are excluded from table reports and Excel exports;
 - no misleading zero-value report rows.
 
+#### Takeaway and delivery
+
+- separate **Takeaway / Бо худ** and **Delivery / Расонидан** order types;
+- multiple takeaway and delivery orders can remain active simultaneously;
+- optional customer name, phone number, and order notes;
+- a required delivery address for delivery orders;
+- customer and delivery details are visible in the order, kitchen, history, reports, and Excel;
+- external orders do not receive the dine-in service charge;
+- incorrect or abandoned orders can be cancelled safely.
+
 #### Menu and ordering
 
 - Tajik and Russian dish names;
@@ -83,10 +93,11 @@ New → Cooking → Ready → waiting for payment
 - clickable order counts that open the complete order history;
 - order opening time, payment time, table, payment method, amount, and item composition;
 - immediate refresh after payment or relevant data changes;
-- three-sheet Excel export:
+- four-sheet Excel export:
   1. daily summary;
   2. table summary;
-  3. detailed orders by table.
+  3. summary by service type;
+  4. detailed orders with customer and delivery data.
 
 #### Administration and security
 
@@ -289,6 +300,16 @@ boghy_noz/
 - столы без оплаченных заказов не попадают в отчёты и Excel;
 - отсутствие бесполезных строк с нулевыми показателями.
 
+#### Заказы с собой и доставка
+
+- отдельные типы заказов **Бо худ / С собой** и **Расонидан / Доставка**;
+- одновременно может быть открыто несколько заказов каждого типа;
+- имя клиента, телефон и комментарий к заказу;
+- обязательный адрес для доставки;
+- данные клиента и доставки видны в заказе, на кухне, в истории, отчётах и Excel;
+- для внешних заказов не начисляется обслуживание стола;
+- ошибочный или оставленный заказ можно безопасно отменить.
+
 #### Меню и заказы
 
 - названия блюд на таджикском и русском языках;
@@ -319,10 +340,11 @@ boghy_noz/
 - нажатие на количество заказов открывает полную историю;
 - время открытия и оплаты, стол, способ оплаты, сумма и состав заказа;
 - моментальное обновление после оплаты или изменения данных;
-- экспорт Excel с тремя листами:
+- экспорт Excel с четырьмя листами:
   1. сводка по дням;
   2. сводка по столам;
-  3. подробные заказы по столам.
+  3. сводка по типам обслуживания;
+  4. подробные заказы с данными клиента и доставки.
 
 #### Администрирование и безопасность
 

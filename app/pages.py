@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .dialogs import AdminLoginDialog, AdminPanelDialog, OrderHistoryDialog
+from .dialogs import AdminLoginDialog, AdminPanelDialog, ExternalOrderDialog, OrderHistoryDialog
 from .i18n import error_text, tr
 from .services import PosService, money, price_text
 
@@ -72,6 +72,20 @@ class HallPage(QWidget):
         root = QVBoxLayout(self)
         header, self.title, _ = page_header(language, "hall")
         root.addWidget(header)
+        external_bar = QFrame()
+        external_bar.setObjectName("Card")
+        external_layout = QHBoxLayout(external_bar)
+        self.external_title = QLabel(tr(language, "active_external_orders"))
+        self.external_title.setObjectName("TableName")
+        self.takeaway_button = QPushButton(tr(language, "new_takeaway"))
+        self.delivery_button = QPushButton(tr(language, "new_delivery"))
+        self.takeaway_button.clicked.connect(partial(self._new_external_order, "takeaway"))
+        self.delivery_button.clicked.connect(partial(self._new_external_order, "delivery"))
+        external_layout.addWidget(self.external_title)
+        external_layout.addStretch()
+        external_layout.addWidget(self.takeaway_button)
+        external_layout.addWidget(self.delivery_button)
+        root.addWidget(external_bar)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.content = QWidget()
@@ -91,13 +105,47 @@ class HallPage(QWidget):
     def set_language(self, language: str) -> None:
         self.language = language
         self.title.setText(tr(language, "hall"))
+        self.external_title.setText(tr(language, "active_external_orders"))
+        self.takeaway_button.setText(tr(language, "new_takeaway"))
+        self.delivery_button.setText(tr(language, "new_delivery"))
         self.refresh()
 
     def refresh(self) -> None:
         clear_layout(self.grid)
+        external_orders = self.service.external_orders()
         tables = self.service.tables()
         columns = 4
-        for index, table in enumerate(tables):
+        position = 0
+        for order in external_orders:
+            card = QFrame()
+            card.setObjectName("TableOccupied")
+            card.setMinimumHeight(145)
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            layout = QVBoxLayout(card)
+            order_type = QLabel(
+                f"{tr(self.language, order['order_type'])} · {tr(self.language, 'order')} №{order['id']}"
+            )
+            order_type.setObjectName("TableName")
+            customer = " · ".join(
+                value for value in (order["customer_name"], order["customer_phone"]) if value
+            )
+            layout.addWidget(order_type)
+            if customer:
+                layout.addWidget(QLabel(customer))
+            if order["order_type"] == "delivery" and order["delivery_address"]:
+                address = QLabel(order["delivery_address"])
+                address.setWordWrap(True)
+                layout.addWidget(address)
+            layout.addWidget(QLabel(f"{tr(self.language, 'total')}: {money(order['total_minor'])}"))
+            layout.addStretch()
+            button = QPushButton(tr(self.language, "open"))
+            button.clicked.connect(
+                lambda checked=False, order_id=order["id"]: self.table_opened.emit(order_id)
+            )
+            layout.addWidget(button)
+            self.grid.addWidget(card, position // columns, position % columns)
+            position += 1
+        for table in tables:
             occupied = table["order_id"] is not None
             card = QFrame()
             card.setObjectName("TableOccupied" if occupied else "TableFree")
@@ -116,13 +164,25 @@ class HallPage(QWidget):
             button = QPushButton(tr(self.language, "open"))
             button.clicked.connect(partial(self._open_table, table["id"]))
             layout.addWidget(button)
-            self.grid.addWidget(card, index // columns, index % columns)
+            self.grid.addWidget(card, position // columns, position % columns)
+            position += 1
         for column in range(columns):
             self.grid.setColumnStretch(column, 1)
 
     def _open_table(self, table_id: int) -> None:
         try:
             order_id = self.service.open_order(table_id)
+            self.bus.changed.emit("orders")
+            self.table_opened.emit(order_id)
+        except ValueError as error:
+            QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))
+
+    def _new_external_order(self, order_type: str) -> None:
+        dialog = ExternalOrderDialog(self.language, order_type, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            order_id = self.service.open_external_order(*dialog.values())
             self.bus.changed.emit("orders")
             self.table_opened.emit(order_id)
         except ValueError as error:
@@ -144,8 +204,15 @@ class OrderPage(QWidget):
         self.back_button.clicked.connect(self.back_requested)
         self.title = QLabel(tr(language, "order"))
         self.title.setObjectName("PageTitle")
+        self.order_meta = QLabel()
+        self.order_meta.setObjectName("PageHint")
+        self.order_meta.setWordWrap(True)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(1)
+        title_box.addWidget(self.title)
+        title_box.addWidget(self.order_meta)
         top.addWidget(self.back_button)
-        top.addWidget(self.title)
+        top.addLayout(title_box)
         top.addStretch()
         root.addLayout(top)
 
@@ -220,7 +287,11 @@ class OrderPage(QWidget):
         self.pay_button = QPushButton(tr(language, "pay"))
         self.pay_button.setObjectName("PayButton")
         self.pay_button.clicked.connect(self.pay)
+        self.cancel_order_button = QPushButton(tr(language, "cancel_order"))
+        self.cancel_order_button.setObjectName("DangerButton")
+        self.cancel_order_button.clicked.connect(self.cancel_order)
         pay_line.addWidget(self.payment)
+        pay_line.addWidget(self.cancel_order_button)
         pay_line.addWidget(self.pay_button, 1)
         order_layout.addLayout(pay_line)
 
@@ -241,6 +312,7 @@ class OrderPage(QWidget):
         self.add_button.setText(tr(language, "add"))
         self.quantity.setPrefix(f"{tr(language, 'quantity')}: ")
         self.pay_button.setText(tr(language, "pay"))
+        self.cancel_order_button.setText(tr(language, "cancel_order"))
         self.payment.setItemText(0, tr(language, "cash"))
         self.payment.setItemText(1, tr(language, "card"))
         self.menu_table.setHorizontalHeaderLabels([tr(language, "menu"), tr(language, "price"), tr(language, "unit")])
@@ -333,6 +405,19 @@ class OrderPage(QWidget):
         order, items = self.service.order_details(self.order_id)
         table_name = order["table_tj"] if self.language == "tj" else order["table_ru"]
         self.title.setText(f"{table_name} · {tr(self.language, 'order')} №{order['id']}")
+        meta_parts = []
+        if order["order_type"] != "dine_in":
+            meta_parts.append(tr(self.language, order["order_type"]))
+        if order["customer_name"]:
+            meta_parts.append(f"{tr(self.language, 'customer_name')}: {order['customer_name']}")
+        if order["customer_phone"]:
+            meta_parts.append(f"{tr(self.language, 'customer_phone')}: {order['customer_phone']}")
+        if order["delivery_address"]:
+            meta_parts.append(f"{tr(self.language, 'delivery_address')}: {order['delivery_address']}")
+        if order["notes"]:
+            meta_parts.append(f"{tr(self.language, 'notes')}: {order['notes']}")
+        self.order_meta.setText("  ·  ".join(meta_parts))
+        self.order_meta.setVisible(bool(meta_parts))
         self.cart.setRowCount(len(items))
         for row_index, item in enumerate(items):
             name = item["name_tj"] if self.language == "tj" else item["name_ru"]
@@ -372,6 +457,23 @@ class OrderPage(QWidget):
         try:
             self.service.pay_order(self.order_id, self.payment.currentData())
             self.bus.changed.emit("payment")
+            self.order_id = None
+            self.back_requested.emit()
+        except ValueError as error:
+            QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))
+
+    def cancel_order(self) -> None:
+        if not self.order_id:
+            return
+        response = QMessageBox.question(
+            self, tr(self.language, "cancel_order"), tr(self.language, "confirm_cancel_order"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if response != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.service.cancel_order(self.order_id)
+            self.bus.changed.emit("orders")
             self.order_id = None
             self.back_requested.emit()
         except ValueError as error:
@@ -420,12 +522,23 @@ class KitchenPage(QWidget):
             card.setStyleSheet(f"QFrame#Card {{ border-left: 7px solid {colors[item['kitchen_status']]}; }}")
             layout = QVBoxLayout(card)
             table = item["table_tj"] if self.language == "tj" else item["table_ru"]
+            if item["order_type"] != "dine_in":
+                table = f"{tr(self.language, item['order_type'])} · {tr(self.language, 'order')} №{item['order_id']}"
             name = item["name_tj"] if self.language == "tj" else item["name_ru"]
             table_label = QLabel(table)
             table_label.setObjectName("PageHint")
             dish = QLabel(name)
             dish.setObjectName("TableName")
             layout.addWidget(table_label)
+            customer = " · ".join(
+                value for value in (
+                    item["customer_name"], item["customer_phone"], item["delivery_address"]
+                ) if value
+            )
+            if customer:
+                customer_label = QLabel(customer)
+                customer_label.setWordWrap(True)
+                layout.addWidget(customer_label)
             layout.addWidget(dish)
             layout.addWidget(QLabel(f"{item['quantity']} {item['unit']}"))
             layout.addWidget(QLabel(tr(self.language, item["kitchen_status"])))
@@ -530,9 +643,24 @@ class ReportsPage(QWidget):
         tables_layout.setContentsMargins(0, 8, 0, 0)
         tables_layout.addWidget(self.table_report)
 
+        self.type_report = QTableWidget(0, 5)
+        self.type_report.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.type_report.setAlternatingRowColors(True)
+        self.type_report.verticalHeader().setVisible(False)
+        type_header = self.type_report.horizontalHeader()
+        for column in range(4):
+            type_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        type_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.type_report.cellClicked.connect(self.open_type_orders)
+        types_page = QWidget()
+        types_layout = QVBoxLayout(types_page)
+        types_layout.setContentsMargins(0, 8, 0, 0)
+        types_layout.addWidget(self.type_report)
+
         self.report_tabs = QTabWidget()
         self.report_tabs.addTab(daily_page, tr(language, "by_days"))
         self.report_tabs.addTab(tables_page, tr(language, "by_tables"))
+        self.report_tabs.addTab(types_page, tr(language, "by_order_types"))
         root.addWidget(self.report_tabs)
         bus.changed.connect(self.on_changed)
         bus.language_changed.connect(self.set_language)
@@ -553,6 +681,7 @@ class ReportsPage(QWidget):
         self.export_button.setText(tr(language, "export_excel"))
         self.report_tabs.setTabText(0, tr(language, "by_days"))
         self.report_tabs.setTabText(1, tr(language, "by_tables"))
+        self.report_tabs.setTabText(2, tr(language, "by_order_types"))
         self.refresh()
 
     def refresh(self) -> None:
@@ -611,6 +740,30 @@ class ReportsPage(QWidget):
                     cell.setToolTip(tr(self.language, "order_history"))
                 self.table_report.setItem(row_index, column, cell)
         self.table_report.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        type_rows = self.service.report_order_type_rows()
+        self.type_report.setHorizontalHeaderLabels([
+            tr(self.language, "order_type"), tr(self.language, "orders"), tr(self.language, "sales"),
+            tr(self.language, "service_total"), tr(self.language, "total"),
+        ])
+        self.type_report.setRowCount(len(type_rows))
+        for row_index, row in enumerate(type_rows):
+            values = [
+                tr(self.language, row["order_type"]), row["orders_count"],
+                money(row["subtotal_minor"]), money(row["service_minor"]), money(row["total_minor"]),
+            ]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, row["order_type"])
+                if column == 1:
+                    font = cell.font()
+                    font.setUnderline(True)
+                    font.setBold(True)
+                    cell.setFont(font)
+                    cell.setForeground(QColor("#087a50"))
+                    cell.setToolTip(tr(self.language, "order_history"))
+                self.type_report.setItem(row_index, column, cell)
+        self.type_report.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
 
     def open_day_orders(self, row: int, column: int) -> None:
         if column != 1:
@@ -638,6 +791,21 @@ class ReportsPage(QWidget):
             parent=self,
             table_id=table_item.data(Qt.ItemDataRole.UserRole),
             table_name=table_item.text(),
+        ).exec()
+
+    def open_type_orders(self, row: int, column: int) -> None:
+        if column != 1:
+            return
+        type_item = self.type_report.item(row, 0)
+        if not type_item:
+            return
+        order_type = type_item.data(Qt.ItemDataRole.UserRole)
+        OrderHistoryDialog(
+            self.service,
+            self.language,
+            parent=self,
+            order_type=order_type,
+            table_name=type_item.text(),
         ).exec()
 
     def export_excel(self) -> None:
