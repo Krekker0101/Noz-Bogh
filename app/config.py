@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+
+APP_NAME = "Боғи Ноз POS"
+APP_VERSION = "1.0.0"
+
+
+def application_dir() -> Path:
+    """Каталог рядом с приложением, чтобы сборка оставалась полностью локальной."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+APP_DIR = application_dir()
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+DATA_DIR = APP_DIR / "data"
+BACKUP_DIR = DATA_DIR / "backups"
+BRANDING_DIR = DATA_DIR / "branding"
+CUSTOM_LOGO_PATH = BRANDING_DIR / "logo.png"
+DATABASE_PATH = DATA_DIR / "bogi_noz.db"
+
+
+def ensure_directories() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    BRANDING_DIR.mkdir(parents=True, exist_ok=True)

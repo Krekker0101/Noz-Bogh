@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.database import Database
+from app.branding import save_custom_logo
+from app.services import PosService, line_total_minor, price_to_scaled
+
+
+ROOT = Path(__file__).resolve().parent.parent
+EXCEL = ROOT / "Боғи ноз (2).xlsx"
+
+
+class MoneyTests(unittest.TestCase):
+    def test_excel_gram_price_rounds_to_sixteen_somoni(self) -> None:
+        self.assertEqual(line_total_minor(price_to_scaled("0.0888888"), "180"), 1600)
+
+    def test_custom_logo_is_normalized_to_square_png(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "branding" / "logo.png"
+            save_custom_logo(ROOT / "assets" / "bogi_noz_photo.png", destination)
+            from PySide6.QtGui import QImage
+            image = QImage(str(destination))
+            self.assertFalse(image.isNull())
+            self.assertEqual((image.width(), image.height()), (512, 512))
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(Path(self.temp.name) / "test.db")
+        self.database.initialize()
+        self.service = PosService(self.database)
+        self.service.import_excel(EXCEL)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def item_id(self, source_number: int) -> int:
+        return next(row["id"] for row in self.service.menu_items() if row["source_number"] == source_number)
+
+    def test_imports_exactly_54_menu_items_in_two_languages(self) -> None:
+        rows = self.service.menu_items()
+        self.assertEqual(len(rows), 54)
+        self.assertTrue(all(row["name_tj"] and row["name_ru"] for row in rows))
+        self.assertEqual(sum(row["unit"] == "гр" for row in rows), 1)
+
+    def test_repeated_import_updates_without_duplicates(self) -> None:
+        result = self.service.import_excel(EXCEL)
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["updated"], 54)
+        self.assertEqual(len(self.service.menu_items()), 54)
+
+    def test_categories_can_be_added_and_items_can_be_pinned(self) -> None:
+        admin = self.service.authenticate("admin", "admin")
+        category_id = self.service.save_category(
+            None, "Нӯшокиҳо", "Напитки", True, admin["id"]
+        )
+        item = next(row for row in self.service.menu_items() if row["source_number"] == 1)
+        self.service.save_menu_item(
+            item["id"], item["name_tj"], item["name_ru"], item["unit"],
+            "15", category_id, True, True, admin["id"],
+        )
+        first = self.service.menu_items(active_only=True)[0]
+        self.assertEqual(first["id"], item["id"])
+        self.assertEqual(first["category_id"], category_id)
+        self.assertEqual(first["is_pinned"], 1)
+
+    def test_excel_sample_order_is_61_60(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "2")
+        self.service.add_order_item(order_id, self.item_id(30), "180")
+        self.service.add_order_item(order_id, self.item_id(22), "4")
+        order, _ = self.service.order_details(order_id)
+        self.assertEqual(order["subtotal_minor"], 5600)
+        self.assertEqual(order["service_minor"], 560)
+        self.assertEqual(order["total_minor"], 6160)
+
+    def test_paid_order_appears_in_reports_immediately(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "2")
+        self.service.pay_order(order_id, "cash")
+        rows, totals = self.service.report_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(totals["orders_count"], 1)
+        self.assertEqual(totals["total_minor"], 3300)
+
+    def test_report_order_details_include_time_table_and_items(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "2")
+        self.service.pay_order(order_id, "card")
+        orders = self.service.report_orders()
+        self.assertEqual(orders[0]["id"], order_id)
+        self.assertTrue(orders[0]["opened_at"])
+        self.assertTrue(orders[0]["closed_at"])
+        self.assertEqual(orders[0]["payment_method"], "card")
+        items = self.service.report_order_items(order_id)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["name_tj"], "Биринҷова")
+
+    def test_reports_are_aggregated_by_table(self) -> None:
+        self.assertEqual(self.service.report_table_rows(), [])
+        first_order = self.service.open_order(1)
+        self.service.add_order_item(first_order, self.item_id(1), "1")
+        self.service.pay_order(first_order, "cash")
+        second_order = self.service.open_order(2)
+        self.service.add_order_item(second_order, self.item_id(1), "2")
+        self.service.pay_order(second_order, "card")
+        rows = self.service.report_table_rows()
+        self.assertEqual(len(rows), 2)
+        table_one = next(row for row in rows if row["table_id"] == 1)
+        table_two = next(row for row in rows if row["table_id"] == 2)
+        self.assertEqual((table_one["orders_count"], table_one["total_minor"]), (1, 1650))
+        self.assertEqual((table_two["orders_count"], table_two["total_minor"]), (1, 3300))
+        self.assertEqual(len(self.service.report_orders(table_id=2)), 1)
+
+    def test_kitchen_stops_at_ready_until_payment(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        item_id = self.service.kitchen_items()[0]["id"]
+        self.service.advance_kitchen_item(item_id)
+        self.service.advance_kitchen_item(item_id)
+        self.service.advance_kitchen_item(item_id)
+        self.assertEqual(self.service.kitchen_items()[0]["kitchen_status"], "ready")
+        self.service.pay_order(order_id, "cash")
+        self.assertEqual(self.service.kitchen_items(), [])
+
+    def test_admin_can_change_own_login_and_password(self) -> None:
+        user = self.service.authenticate("admin", "admin")
+        self.assertIsNotNone(user)
+        self.service.save_admin_user(user["id"], "manager", "secure-password", True, user["id"])
+        self.assertIsNone(self.service.authenticate("admin", "admin"))
+        self.assertIsNotNone(self.service.authenticate("manager", "secure-password"))
+
+    def test_second_admin_can_be_created(self) -> None:
+        user = self.service.authenticate("admin", "admin")
+        new_id = self.service.save_admin_user(None, "owner", "owner-password", True, user["id"])
+        self.assertGreater(new_id, 0)
+        self.assertIsNotNone(self.service.authenticate("owner", "owner-password"))
+
+    def test_last_active_admin_cannot_be_disabled(self) -> None:
+        user = self.service.authenticate("admin", "admin")
+        with self.assertRaises(ValueError):
+            self.service.save_admin_user(user["id"], "admin", "", False, user["id"])
+
+    def test_database_integrity(self) -> None:
+        self.assertTrue(self.database.integrity_check())
+
+    def test_report_export_is_valid_excel(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        self.service.pay_order(order_id, "cash")
+        destination = Path(self.temp.name) / "report.xlsx"
+        self.service.export_reports(destination, "tj")
+        self.assertTrue(destination.exists())
+        import openpyxl
+        workbook = openpyxl.load_workbook(destination, read_only=True)
+        self.assertEqual(workbook.active.cell(1, 1).value, "Сана")
+        self.assertIn("Мизҳо", workbook.sheetnames)
+        self.assertIn("Фармоишҳои мизҳо", workbook.sheetnames)
+        self.assertEqual(workbook["Мизҳо"].cell(2, 2).value, 1)
+        self.assertEqual(workbook["Фармоишҳои мизҳо"].cell(2, 2).value, order_id)
+        workbook.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
