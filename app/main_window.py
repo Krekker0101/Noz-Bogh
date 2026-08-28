@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QLocale, QPropertyAnimation, Qt
 from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from .branding import active_icon, active_logo_path, apply_branding
@@ -74,9 +75,18 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         layout.addWidget(self.stack, 1)
         self.hall.table_opened.connect(self.open_order)
+        self.kitchen.order_ready.connect(self.announce_ready_order)
         self.order.back_requested.connect(self.show_hall)
         self.nav_buttons[0].setChecked(True)
         self.bus.changed.connect(self.on_data_changed)
+        self.speech = QTextToSpeech(self)
+        self.speech.setLocale(QLocale(QLocale.Language.Russian, QLocale.Country.Russia))
+        self.speech.setRate(-0.08)
+        self.speech.setVolume(1.0)
+
+    def announce_ready_order(self, message: str) -> None:
+        self.speech.stop()
+        self.speech.say(message)
 
     def _create_sidebar(self) -> QFrame:
         sidebar = QFrame()

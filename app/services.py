@@ -102,14 +102,18 @@ class PosService:
         added = updated = 0
         timestamp = now_iso()
         with self.db.transaction() as connection:
-            categories = connection.execute(
-                "SELECT id FROM categories ORDER BY sort_order, id"
-            ).fetchall()
+            categories = {
+                row["sort_order"]: row["id"]
+                for row in connection.execute("SELECT id, sort_order FROM categories")
+            }
+            fallback_category = categories.get(999)
+            if fallback_category is None:
+                raise ValueError("Категория «Без категории» не найдена")
             for number, name, unit, scaled_price in rows:
                 existing = connection.execute(
                     "SELECT id FROM menu_items WHERE source_number = ?", (number,)
                 ).fetchone()
-                category_id = categories[category_hint(name)][0]
+                category_id = categories.get(category_hint(name), fallback_category)
                 translated = russian_name(name)
                 if existing:
                     connection.execute(
@@ -236,7 +240,18 @@ class PosService:
         where = "WHERE t.id > 0 AND t.is_active = 1" if active_only else "WHERE t.id > 0"
         with self.db.read() as connection:
             return connection.execute(
-                f"""SELECT t.*, o.id AS order_id, o.total_minor
+                f"""SELECT t.*, o.id AS order_id, o.total_minor,
+                           CASE WHEN o.id IS NOT NULL
+                                  AND EXISTS (
+                                      SELECT 1 FROM order_items ready_item
+                                      WHERE ready_item.order_id = o.id
+                                  )
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM order_items unfinished_item
+                                      WHERE unfinished_item.order_id = o.id
+                                        AND unfinished_item.kitchen_status != 'ready'
+                                  )
+                                THEN 1 ELSE 0 END AS is_ready
                     FROM dining_tables t
                     LEFT JOIN orders o ON o.table_id = t.id AND o.status = 'open'
                     {where} ORDER BY t.sort_order, t.id"""
@@ -421,18 +436,39 @@ class PosService:
                        WHEN 'ready' THEN 1 WHEN 'cooking' THEN 2 ELSE 3 END, i.created_at"""
             ).fetchall()
 
-    def advance_kitchen_item(self, item_id: int) -> None:
+    def advance_kitchen_item(self, item_id: int) -> sqlite3.Row | None:
         # «Готово» — конечный кухонный статус. Карточку убирает только оплата заказа.
         next_status = {"pending": "cooking", "cooking": "ready"}
         with self.db.transaction() as connection:
             item = connection.execute(
-                "SELECT kitchen_status FROM order_items WHERE id = ?", (item_id,)
+                "SELECT order_id, kitchen_status FROM order_items WHERE id = ?", (item_id,)
             ).fetchone()
-            if item and item[0] in next_status:
-                connection.execute(
-                    "UPDATE order_items SET kitchen_status = ? WHERE id = ?",
-                    (next_status[item[0]], item_id),
-                )
+            if not item or item["kitchen_status"] not in next_status:
+                return None
+            new_status = next_status[item["kitchen_status"]]
+            connection.execute(
+                "UPDATE order_items SET kitchen_status = ? WHERE id = ?",
+                (new_status, item_id),
+            )
+            if new_status != "ready":
+                return None
+            return connection.execute(
+                """SELECT o.id, o.order_type,
+                          t.name_tj AS table_tj, t.name_ru AS table_ru
+                   FROM orders o
+                   JOIN dining_tables t ON t.id = o.table_id
+                   WHERE o.id = ? AND o.status = 'open'
+                     AND EXISTS (
+                         SELECT 1 FROM order_items ready_item
+                         WHERE ready_item.order_id = o.id
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM order_items unfinished_item
+                         WHERE unfinished_item.order_id = o.id
+                           AND unfinished_item.kitchen_status != 'ready'
+                     )""",
+                (item["order_id"],),
+            ).fetchone()
 
     @staticmethod
     def _period_start(period_days: int | None) -> str | None:

@@ -67,6 +67,7 @@ The application is designed for restaurants, cafés, canteens, food courts, and 
 
 - Tajik and Russian dish names;
 - category-based menu navigation;
+- a built-in bilingual **Нӯшокиҳо / Drinks** category for water and other beverages;
 - pinned items and a favorites filter;
 - fast search in both supported languages;
 - configurable price, unit, category, availability, and pinned state;
@@ -84,6 +85,7 @@ New → Cooking → Ready → waiting for payment
 - status changes are explicit and persistent;
 - **Ready** is a terminal kitchen state and does not reset automatically;
 - a ready card disappears only after the associated order is paid.
+- when every item is ready, the hall table turns green, gently pulses and sways, and Windows announces the ready order once.
 
 #### Payments and reports
 
@@ -226,7 +228,7 @@ To build the production Windows installer (NSIS 3 is required), run:
 python build_installer.py
 ```
 
-The versioned installer is written to `dist/BogiNozPOS-1.2.1-Setup.exe`. It installs the application to `C:\BogiNozPOS` by default, creates Desktop and Start menu shortcuts for all users, and registers a safe uninstaller.
+The versioned installer is written to `dist/BogiNozPOS-1.2.3-Setup.exe`. It installs the application to `C:\BogiNozPOS` by default, creates Desktop and Start menu shortcuts for all users, and registers a safe uninstaller.
 
 ### Data and backups
 
@@ -330,6 +332,7 @@ boghy_noz/
 
 - названия блюд на таджикском и русском языках;
 - разделение меню по категориям;
+- встроенная двуязычная категория **Нӯшокиҳо / Напитки** для воды и других напитков;
 - закреплённые позиции и фильтр избранного;
 - быстрый поиск на обоих языках;
 - настройка цены, единицы измерения, категории, доступности и закрепления;
@@ -347,6 +350,7 @@ boghy_noz/
 - каждое изменение статуса выполняется явно и сохраняется;
 - статус **Готово** является конечным кухонным статусом и самопроизвольно не сбрасывается;
 - готовая карточка исчезает только после оплаты связанного заказа.
+- когда готовы все позиции, карточка стола в зале становится зелёной, мягко пульсирует и покачивается, а Windows один раз озвучивает готовность заказа.
 
 #### Оплата и отчётность
 
@@ -489,7 +493,7 @@ dist/BogiNozPOS/BogiNozPOS.exe
 python build_installer.py
 ```
 
-Версионный установщик будет создан в `dist/BogiNozPOS-1.2.1-Setup.exe`. По умолчанию он устанавливает программу в `C:\BogiNozPOS`, создаёт ярлыки на рабочем столе и в меню «Пуск» для всех пользователей и регистрирует безопасное удаление.
+Версионный установщик будет создан в `dist/BogiNozPOS-1.2.3-Setup.exe`. По умолчанию он устанавливает программу в `C:\BogiNozPOS`, создаёт ярлыки на рабочем столе и в меню «Пуск» для всех пользователей и регистрирует безопасное удаление.
 
 ### Данные и резервные копии
 

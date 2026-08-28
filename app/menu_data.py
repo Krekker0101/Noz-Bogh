@@ -69,18 +69,23 @@ def russian_name(value: str) -> str:
 
 
 def category_hint(name: str) -> int:
-    """Индекс категории в стандартном списке, без влияния на исходные данные."""
+    """Стандартный sort_order категории, без зависимости от числа категорий."""
     value = normalize_name(name)
     if any(word in value for word in ("қурутоб", "шакароб", "ош", "манту")):
-        return 0
+        return 10
     if any(word in value for word in ("шурбо", "лагмон", "рассолник", "борш", "мастова", "биринҷова")):
-        return 1
+        return 20
     if any(word in value for word in ("гуляш", "бифштекс", "котлет", "табака", "шашлик", "қайла")):
-        return 2
+        return 30
     if any(word in value for word in ("шир", "каша", "тухм", "сосиска")) and "тесте" not in value:
-        return 3
+        return 40
     if any(word in value for word in ("бургер", "хот-дог", "шаурма", "нагет", "питса", "фри", "тесте")):
-        return 4
+        return 50
     if "соус" in value:
-        return 5
-    return 6
+        return 60
+    words = set(value.replace("-", " ").split())
+    if "об" in words or any(
+        word in value for word in ("нӯшок", "чой", "қаҳва", "сок", "кола", "фанта", "спрайт")
+    ):
+        return 70
+    return 999

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 APP_NAME = "Боғи Ноз POS"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.3"
 
 
 def application_dir() -> Path:

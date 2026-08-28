@@ -8,7 +8,7 @@ RequestExecutionLevel admin
 !include "x64.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.2.1"
+  !define APP_VERSION "1.2.3"
 !endif
 !ifndef ESTIMATED_SIZE_KB
   !define ESTIMATED_SIZE_KB 125000

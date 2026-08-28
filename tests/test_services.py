@@ -56,7 +56,7 @@ class ServiceTests(unittest.TestCase):
     def test_categories_can_be_added_and_items_can_be_pinned(self) -> None:
         admin = self.service.authenticate("admin", "admin")
         category_id = self.service.save_category(
-            None, "Нӯшокиҳо", "Напитки", True, admin["id"]
+            None, "Шириниҳо", "Десерты", True, admin["id"]
         )
         item = next(row for row in self.service.menu_items() if row["source_number"] == 1)
         self.service.save_menu_item(
@@ -67,6 +67,19 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(first["id"], item["id"])
         self.assertEqual(first["category_id"], category_id)
         self.assertEqual(first["is_pinned"], 1)
+
+    def test_drinks_category_exists_in_both_languages(self) -> None:
+        drinks = next(row for row in self.service.categories() if row["name_ru"] == "Напитки")
+        self.assertEqual(drinks["name_tj"], "Нӯшокиҳо")
+        self.assertEqual(drinks["sort_order"], 70)
+        self.assertEqual(drinks["is_active"], 1)
+
+    def test_drinks_category_is_added_to_an_existing_database(self) -> None:
+        with self.database.transaction() as connection:
+            connection.execute("DELETE FROM categories WHERE name_ru = 'Напитки'")
+        self.database.initialize()
+        names = {(row["name_tj"], row["name_ru"]) for row in self.service.categories()}
+        self.assertIn(("Нӯшокиҳо", "Напитки"), names)
 
     def test_excel_sample_order_is_61_60(self) -> None:
         order_id = self.service.open_order(1)
@@ -156,6 +169,23 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.service.kitchen_items()[0]["kitchen_status"], "ready")
         self.service.pay_order(order_id, "cash")
         self.assertEqual(self.service.kitchen_items(), [])
+
+    def test_table_becomes_ready_only_after_every_item_is_ready(self) -> None:
+        order_id = self.service.open_order(1)
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        self.service.add_order_item(order_id, self.item_id(2), "1")
+        first_id, second_id = [row["id"] for row in self.service.kitchen_items()]
+
+        self.assertEqual(self.service.tables()[0]["is_ready"], 0)
+        self.service.advance_kitchen_item(first_id)
+        self.assertIsNone(self.service.advance_kitchen_item(first_id))
+        self.assertEqual(self.service.tables()[0]["is_ready"], 0)
+
+        self.service.advance_kitchen_item(second_id)
+        completed = self.service.advance_kitchen_item(second_id)
+        self.assertIsNotNone(completed)
+        self.assertEqual(completed["id"], order_id)
+        self.assertEqual(self.service.tables()[0]["is_ready"], 1)
 
     def test_takeaway_and_delivery_orders_work_concurrently(self) -> None:
         takeaway_one = self.service.open_external_order("takeaway", "Фарид", "+992100000001")

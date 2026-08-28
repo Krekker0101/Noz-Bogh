@@ -110,9 +110,27 @@ QFrame#TableOccupied {
     border: 1px solid #f0d89b;
     border-radius: 16px;
 }
+QFrame#TableReady {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e4fff0, stop:1 #bdf4d5);
+    border: 3px solid #17a865;
+    border-radius: 16px;
+}
 QLabel#TableName { font-size: 18px; font-weight: 750; color: #17382f; }
 QLabel#TableStatusFree { color: #22966a; font-weight: 700; }
 QLabel#TableStatusOccupied { color: #bd7c11; font-weight: 700; }
+QLabel#TableStatusReady {
+    color: #087a45;
+    font-size: 16px;
+    font-weight: 850;
+}
+QLabel#ReadyServeHint {
+    color: #176943;
+    background: #ffffff;
+    border: 1px solid #76d5a2;
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-weight: 700;
+}
 QPushButton {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #23a873, stop:1 #16875b);
     color: #ffffff;

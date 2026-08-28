@@ -13,7 +13,7 @@ from typing import Iterator
 from .config import BACKUP_DIR, DATABASE_PATH, ensure_directories
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def now_iso() -> str:
@@ -206,6 +206,7 @@ class Database:
             connection.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('service_pct', '10')")
             self._create_default_admin(connection)
             self._create_default_categories(connection)
+            self._ensure_drinks_category(connection)
             self._create_default_tables(connection)
             self._create_service_points(connection)
 
@@ -233,11 +234,27 @@ class Database:
             ("Наҳорӣ", "Завтраки", 40),
             ("Фастфуд", "Фастфуд", 50),
             ("Иловаҳо", "Добавки", 60),
+            ("Нӯшокиҳо", "Напитки", 70),
             ("Бе категория", "Без категории", 999),
         ]
         connection.executemany(
             "INSERT INTO categories(name_tj, name_ru, sort_order) VALUES (?, ?, ?)", categories
         )
+
+    @staticmethod
+    def _ensure_drinks_category(connection: sqlite3.Connection) -> None:
+        """Add drinks to databases created before schema version 4."""
+        existing = connection.execute(
+            """SELECT id FROM categories
+               WHERE name_tj = ? COLLATE NOCASE OR name_ru = ? COLLATE NOCASE""",
+            ("Нӯшокиҳо", "Напитки"),
+        ).fetchone()
+        if not existing:
+            connection.execute(
+                """INSERT INTO categories(name_tj, name_ru, sort_order, is_active)
+                   VALUES (?, ?, 70, 1)""",
+                ("Нӯшокиҳо", "Напитки"),
+            )
 
     @staticmethod
     def _create_default_tables(connection: sqlite3.Connection) -> None:

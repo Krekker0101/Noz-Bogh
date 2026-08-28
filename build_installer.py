@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.3"
 APP_DIST = ROOT / "dist" / "BogiNozPOS"
 PAYLOAD = ROOT / "build" / "installer_payload"
 

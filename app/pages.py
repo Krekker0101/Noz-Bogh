@@ -3,7 +3,19 @@ from __future__ import annotations
 from functools import partial
 from datetime import date
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QObject,
+    QPoint,
+    QPointF,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QRectF,
+    QTimer,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -13,6 +25,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -63,6 +76,48 @@ def page_header(language: str, title_key: str, hint: str = "") -> tuple[QWidget,
     return widget, title, hint_label
 
 
+class ReadyTableCard(QFrame):
+    """A lightweight pulse and two-pixel sway for an order ready to serve."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("TableReady")
+        self._animation: QParallelAnimationGroup | None = None
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._start_ready_animation)
+
+    def _start_ready_animation(self) -> None:
+        if self._animation and self._animation.state() == QAbstractAnimation.State.Running:
+            return
+        origin = self.pos()
+        movement = QPropertyAnimation(self, b"pos", self)
+        movement.setDuration(1300)
+        movement.setStartValue(origin)
+        movement.setKeyValueAt(0.25, origin + QPoint(2, 0))
+        movement.setKeyValueAt(0.5, origin)
+        movement.setKeyValueAt(0.75, origin - QPoint(2, 0))
+        movement.setEndValue(origin)
+        movement.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+        effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(effect)
+        pulse = QPropertyAnimation(effect, b"opacity", self)
+        pulse.setDuration(1300)
+        pulse.setStartValue(1.0)
+        pulse.setKeyValueAt(0.5, 0.82)
+        pulse.setEndValue(1.0)
+        pulse.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+        animation = QParallelAnimationGroup(self)
+        animation.addAnimation(movement)
+        animation.addAnimation(pulse)
+        animation.setLoopCount(-1)
+        self._animation = animation
+        animation.start()
+
+
 class HallPage(QWidget):
     table_opened = Signal(int)
 
@@ -99,7 +154,7 @@ class HallPage(QWidget):
         self.refresh()
 
     def on_changed(self, area: str) -> None:
-        if self.isVisible() and area in {"orders", "payment", "tables"}:
+        if self.isVisible() and area in {"orders", "payment", "tables", "kitchen"}:
             self.refresh()
 
     def set_language(self, language: str) -> None:
@@ -147,19 +202,28 @@ class HallPage(QWidget):
             position += 1
         for table in tables:
             occupied = table["order_id"] is not None
-            card = QFrame()
-            card.setObjectName("TableOccupied" if occupied else "TableFree")
+            ready = bool(table["is_ready"])
+            card = ReadyTableCard() if ready else QFrame()
+            if not ready:
+                card.setObjectName("TableOccupied" if occupied else "TableFree")
             card.setMinimumHeight(145)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             layout = QVBoxLayout(card)
             name = QLabel(table["name_tj"] if self.language == "tj" else table["name_ru"])
             name.setObjectName("TableName")
-            status = QLabel(tr(self.language, "occupied" if occupied else "free"))
-            status.setObjectName("TableStatusOccupied" if occupied else "TableStatusFree")
+            status_key = "order_ready" if ready else ("occupied" if occupied else "free")
+            status = QLabel(tr(self.language, status_key))
+            status.setObjectName(
+                "TableStatusReady" if ready else ("TableStatusOccupied" if occupied else "TableStatusFree")
+            )
             layout.addWidget(name)
             layout.addWidget(status)
             if occupied:
                 layout.addWidget(QLabel(f"{tr(self.language, 'total')}: {money(table['total_minor'])}"))
+            if ready:
+                ready_hint = QLabel(tr(self.language, "ready_to_serve"))
+                ready_hint.setObjectName("ReadyServeHint")
+                layout.addWidget(ready_hint)
             layout.addStretch()
             button = QPushButton(tr(self.language, "open"))
             button.clicked.connect(partial(self._open_table, table["id"]))
@@ -574,6 +638,8 @@ class OrderPage(QWidget):
 
 
 class KitchenPage(QWidget):
+    order_ready = Signal(str)
+
     def __init__(self, service: PosService, bus: DataBus, language: str) -> None:
         super().__init__()
         self.service, self.bus, self.language = service, bus, language
@@ -648,8 +714,14 @@ class KitchenPage(QWidget):
             self.grid.setColumnStretch(column, 1)
 
     def advance(self, item_id: int) -> None:
-        self.service.advance_kitchen_item(item_id)
+        ready_order = self.service.advance_kitchen_item(item_id)
         self.bus.changed.emit("kitchen")
+        if ready_order:
+            if ready_order["order_type"] == "dine_in":
+                announcement = f"{ready_order['table_ru']}. Заказ готов!"
+            else:
+                announcement = f"Заказ номер {ready_order['id']} готов!"
+            self.order_ready.emit(announcement)
 
 
 class SalesTrendChart(QWidget):
