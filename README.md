@@ -220,6 +220,14 @@ dist/BogiNozPOS/BogiNozPOS.exe
 
 The generated build runs locally without a separately installed Python interpreter. Keep the complete `BogiNozPOS` directory together when distributing the application.
 
+To build the production Windows installer (NSIS 3 is required), run:
+
+```powershell
+python build_installer.py
+```
+
+The versioned installer is written to `dist/BogiNozPOS-1.2.1-Setup.exe`. It installs the application to `C:\BogiNozPOS` by default, creates Desktop and Start menu shortcuts for all users, and registers a safe uninstaller.
+
 ### Data and backups
 
 | Path | Purpose |
@@ -230,6 +238,8 @@ The generated build runs locally without a separately installed Python interpret
 | `assets/bogi_noz_photo.png` | Built-in transparent default logo |
 
 Back up the complete `data` directory before moving an installation to another computer. Do not overwrite an active database with an older copy while the application is running.
+
+Installed builds keep mutable data in `%ProgramData%\BogiNozPOS`; source and portable development runs keep it in the project `data` directory. The installer never packages an existing database or backup and the uninstaller preserves business data by default.
 
 ### Project structure
 
@@ -249,6 +259,8 @@ boghy_noz/
 ├── assets/               # bundled visual assets
 ├── tests/                # automated service and database tests
 ├── build.py              # Windows packaging entry point
+├── build_installer.py    # clean, versioned NSIS installer build
+├── build_installer.nsi   # Windows installation and uninstall rules
 ├── seed_menu.py          # explicit Excel menu import
 ├── run.py                # development entry point
 └── requirements.txt      # runtime dependencies
@@ -471,6 +483,14 @@ dist/BogiNozPOS/BogiNozPOS.exe
 
 Сборка работает без отдельно установленного Python. При переносе сохраняйте весь каталог `BogiNozPOS`, а не только `.exe`.
 
+Для создания готового установщика Windows (требуется NSIS 3) выполните:
+
+```powershell
+python build_installer.py
+```
+
+Версионный установщик будет создан в `dist/BogiNozPOS-1.2.1-Setup.exe`. По умолчанию он устанавливает программу в `C:\BogiNozPOS`, создаёт ярлыки на рабочем столе и в меню «Пуск» для всех пользователей и регистрирует безопасное удаление.
+
 ### Данные и резервные копии
 
 | Путь | Назначение |
@@ -481,6 +501,8 @@ dist/BogiNozPOS/BogiNozPOS.exe
 | `assets/bogi_noz_photo.png` | Встроенный стандартный логотип с прозрачным фоном |
 
 Перед переносом установки на другой компьютер сохраните весь каталог `data`. Не заменяйте рабочую базу старой копией, пока приложение запущено.
+
+Установленная версия хранит изменяемые данные в `%ProgramData%\BogiNozPOS`; запуск из исходников и portable-сборка используют каталог `data` проекта. Установщик никогда не включает существующую рабочую базу или резервные копии, а удаление программы по умолчанию сохраняет бизнес-данные.
 
 ### Структура проекта
 
@@ -500,6 +522,8 @@ boghy_noz/
 ├── assets/               # встроенные графические ресурсы
 ├── tests/                # автоматические тесты сервисов и базы
 ├── build.py              # сборка Windows-приложения
+├── build_installer.py    # чистая версионная сборка NSIS-установщика
+├── build_installer.nsi   # правила установки и удаления Windows
 ├── seed_menu.py          # явный импорт меню из Excel
 ├── run.py                # запуск из исходного кода
 └── requirements.txt      # зависимости приложения
