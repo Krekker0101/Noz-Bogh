@@ -87,6 +87,36 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(totals["orders_count"], 1)
         self.assertEqual(totals["total_minor"], 3300)
 
+    def test_report_period_filters_dashboard_details_and_export(self) -> None:
+        old_order = self.service.open_order(1)
+        self.service.add_order_item(old_order, self.item_id(1), "1")
+        self.service.pay_order(old_order, "cash")
+        with self.database.transaction() as connection:
+            connection.execute(
+                "UPDATE orders SET closed_at = ? WHERE id = ?",
+                ("2000-01-01T10:00:00", old_order),
+            )
+
+        current_order = self.service.open_order(2)
+        self.service.add_order_item(current_order, self.item_id(1), "2")
+        self.service.pay_order(current_order, "card")
+
+        rows, totals = self.service.report_rows(period_days=7)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(totals["orders_count"], 1)
+        self.assertEqual(self.service.report_table_rows(period_days=7)[0]["table_id"], 2)
+        self.assertEqual(len(self.service.report_order_type_rows(period_days=7)), 1)
+        recent = self.service.report_orders(period_days=7, limit=1)
+        self.assertEqual([row["id"] for row in recent], [current_order])
+
+        destination = Path(self.temp.name) / "period-report.xlsx"
+        self.service.export_reports(destination, "ru", period_days=7)
+        import openpyxl
+        workbook = openpyxl.load_workbook(destination, read_only=True)
+        self.assertEqual(workbook["Заказы"].max_row, 2)
+        self.assertEqual(workbook["Заказы"].cell(2, 3).value, current_order)
+        workbook.close()
+
     def test_report_order_details_include_time_table_and_items(self) -> None:
         order_id = self.service.open_order(1)
         self.service.add_order_item(order_id, self.item_id(1), "2")

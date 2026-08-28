@@ -3,8 +3,8 @@ from __future__ import annotations
 from functools import partial
 from datetime import date
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from .dialogs import AdminLoginDialog, AdminPanelDialog, ExternalOrderDialog, OrderHistoryDialog
 from .i18n import error_text, tr
-from .services import PosService, money, price_text
+from .services import PosService, line_total_minor, money, price_text
 
 
 class DataBus(QObject):
@@ -247,13 +247,44 @@ class OrderPage(QWidget):
         self.menu_table.verticalHeader().setVisible(False)
         self.menu_table.horizontalHeader().setStretchLastSection(True)
         self.menu_table.doubleClicked.connect(self.add_selected)
+        self.menu_table.currentCellChanged.connect(self.menu_selection_changed)
         menu_layout.addWidget(self.menu_table)
+
+        self.weight_panel = QFrame()
+        self.weight_panel.setObjectName("WeightPanel")
+        weight_layout = QVBoxLayout(self.weight_panel)
+        weight_layout.setContentsMargins(11, 9, 11, 9)
+        weight_layout.setSpacing(7)
+        self.weight_hint = QLabel(tr(language, "select_weight"))
+        self.weight_hint.setObjectName("WeightHint")
+        weight_layout.addWidget(self.weight_hint)
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        self.weight_buttons: list[QPushButton] = []
+        for grams in (100, 150, 200, 250, 300, 500):
+            button = QPushButton(f"{grams} г")
+            button.setObjectName("WeightChip")
+            button.setCheckable(True)
+            button.clicked.connect(partial(self.set_weight, grams))
+            self.weight_buttons.append(button)
+            preset_row.addWidget(button)
+        preset_row.addStretch()
+        weight_layout.addLayout(preset_row)
+        self.weight_amount = QLabel()
+        self.weight_amount.setObjectName("WeightAmount")
+        weight_layout.addWidget(self.weight_amount)
+        self.weight_panel.setVisible(False)
+        menu_layout.addWidget(self.weight_panel)
+
         add_line = QHBoxLayout()
         self.quantity = QDoubleSpinBox()
-        self.quantity.setRange(0.001, 100_000)
-        self.quantity.setDecimals(3)
+        self.quantity.setRange(1, 100)
+        self.quantity.setDecimals(0)
+        self.quantity.setSingleStep(1)
         self.quantity.setValue(1)
         self.quantity.setPrefix(f"{tr(language, 'quantity')}: ")
+        self.quantity.setMinimumWidth(175)
+        self.quantity.valueChanged.connect(self.update_weight_amount)
         self.add_button = QPushButton(tr(language, "add"))
         self.add_button.clicked.connect(self.add_selected)
         add_line.addWidget(self.quantity)
@@ -310,7 +341,8 @@ class OrderPage(QWidget):
         self.back_button.setText(tr(language, "back"))
         self.search.setPlaceholderText(tr(language, "search"))
         self.add_button.setText(tr(language, "add"))
-        self.quantity.setPrefix(f"{tr(language, 'quantity')}: ")
+        self.weight_hint.setText(tr(language, "select_weight"))
+        self.configure_quantity_for_selected(reset=False)
         self.pay_button.setText(tr(language, "pay"))
         self.cancel_order_button.setText(tr(language, "cancel_order"))
         self.payment.setItemText(0, tr(language, "cash"))
@@ -367,8 +399,15 @@ class OrderPage(QWidget):
                 name = f"★  {name}"
             name_cell = QTableWidgetItem(name)
             name_cell.setData(Qt.ItemDataRole.UserRole, item["id"])
+            name_cell.setData(int(Qt.ItemDataRole.UserRole) + 1, item["unit"])
+            name_cell.setData(int(Qt.ItemDataRole.UserRole) + 2, item["unit_price_scaled"])
             self.menu_table.setItem(row_index, 0, name_cell)
-            self.menu_table.setItem(row_index, 1, QTableWidgetItem(price_text(item["unit_price_scaled"])))
+            price = (
+                f"{money(line_total_minor(item['unit_price_scaled'], 100))} / 100 г"
+                if item["unit"] == "гр"
+                else price_text(item["unit_price_scaled"])
+            )
+            self.menu_table.setItem(row_index, 1, QTableWidgetItem(price))
             self.menu_table.setItem(row_index, 2, QTableWidgetItem(item["unit"]))
         self.menu_table.resizeColumnsToContents()
         self.menu_table.horizontalHeader().setStretchLastSection(True)
@@ -386,6 +425,60 @@ class OrderPage(QWidget):
         ]
         self._populate_menu(rows)
 
+    def menu_selection_changed(
+        self, current_row: int, _current_column: int, _previous_row: int, _previous_column: int
+    ) -> None:
+        self.configure_quantity_for_selected(reset=current_row >= 0)
+
+    def selected_menu_data(self) -> tuple[str, int] | None:
+        row = self.menu_table.currentRow()
+        item = self.menu_table.item(row, 0) if row >= 0 else None
+        if not item:
+            return None
+        return (
+            str(item.data(int(Qt.ItemDataRole.UserRole) + 1)),
+            int(item.data(int(Qt.ItemDataRole.UserRole) + 2)),
+        )
+
+    def configure_quantity_for_selected(self, reset: bool = True) -> None:
+        selected = self.selected_menu_data()
+        is_weight = bool(selected and selected[0] == "гр")
+        self.quantity.blockSignals(True)
+        if is_weight:
+            self.quantity.setDecimals(0)
+            self.quantity.setRange(10, 10_000)
+            self.quantity.setSingleStep(10)
+            self.quantity.setPrefix(f"{tr(self.language, 'weight')}: ")
+            self.quantity.setSuffix(" г")
+            if reset:
+                self.quantity.setValue(200)
+        else:
+            self.quantity.setDecimals(0)
+            self.quantity.setRange(1, 100)
+            self.quantity.setSingleStep(1)
+            self.quantity.setPrefix(f"{tr(self.language, 'quantity')}: ")
+            self.quantity.setSuffix("")
+            if reset or self.quantity.value() > 100:
+                self.quantity.setValue(1)
+        self.quantity.blockSignals(False)
+        self.weight_panel.setVisible(is_weight)
+        self.update_weight_amount()
+
+    def set_weight(self, grams: int, _checked: bool = False) -> None:
+        self.quantity.setValue(grams)
+
+    def update_weight_amount(self, _value: float | None = None) -> None:
+        selected = self.selected_menu_data()
+        if not selected or selected[0] != "гр":
+            return
+        grams = int(self.quantity.value())
+        amount = money(line_total_minor(selected[1], grams))
+        self.weight_amount.setText(
+            f"{tr(self.language, 'calculated_amount')}: {amount} {tr(self.language, 'somoni')}"
+        )
+        for button, preset in zip(self.weight_buttons, (100, 150, 200, 250, 300, 500)):
+            button.setChecked(grams == preset)
+
     def add_selected(self) -> None:
         row = self.menu_table.currentRow()
         if row < 0 or not self.order_id:
@@ -393,7 +486,7 @@ class OrderPage(QWidget):
         item_id = self.menu_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         try:
             self.service.add_order_item(self.order_id, item_id, str(self.quantity.value()))
-            self.quantity.setValue(1)
+            self.configure_quantity_for_selected(reset=True)
             self.refresh_order()
             self.bus.changed.emit("orders")
         except ValueError as error:
@@ -559,21 +652,166 @@ class KitchenPage(QWidget):
         self.bus.changed.emit("kitchen")
 
 
+class SalesTrendChart(QWidget):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.rows = []
+        self.empty_text = ""
+        self.setMinimumHeight(210)
+
+    def set_data(self, rows, empty_text: str) -> None:
+        self.rows = list(reversed(rows))
+        self.empty_text = empty_text
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        chart = QRectF(54, 18, max(10, self.width() - 74), max(10, self.height() - 52))
+        if not self.rows:
+            painter.setPen(QColor("#82958d"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.empty_text)
+            return
+
+        maximum = max(1, max(int(row["total_minor"]) for row in self.rows))
+        painter.setPen(QPen(QColor("#e8efeb"), 1))
+        for step in range(5):
+            y = chart.top() + chart.height() * step / 4
+            painter.drawLine(QPointF(chart.left(), y), QPointF(chart.right(), y))
+            value = maximum * (4 - step) / 4
+            painter.setPen(QColor("#8a9b94"))
+            painter.drawText(QRectF(0, y - 9, 47, 18), Qt.AlignmentFlag.AlignRight, f"{value / 100:.0f}")
+            painter.setPen(QPen(QColor("#e8efeb"), 1))
+
+        count = len(self.rows)
+        points: list[QPointF] = []
+        for index, row in enumerate(self.rows):
+            x = chart.center().x() if count == 1 else chart.left() + chart.width() * index / (count - 1)
+            y = chart.bottom() - chart.height() * int(row["total_minor"]) / maximum
+            points.append(QPointF(x, y))
+
+        line_path = QPainterPath(points[0])
+        for point in points[1:]:
+            line_path.lineTo(point)
+        area_path = QPainterPath(line_path)
+        area_path.lineTo(points[-1].x(), chart.bottom())
+        area_path.lineTo(points[0].x(), chart.bottom())
+        area_path.closeSubpath()
+        gradient = QLinearGradient(0, chart.top(), 0, chart.bottom())
+        gradient.setColorAt(0, QColor(39, 169, 116, 80))
+        gradient.setColorAt(1, QColor(39, 169, 116, 4))
+        painter.fillPath(area_path, gradient)
+        painter.setPen(QPen(QColor("#1b9b68"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(line_path)
+        painter.setBrush(QColor("#ffffff"))
+        painter.setPen(QPen(QColor("#1b9b68"), 2))
+        for point in points:
+            painter.drawEllipse(point, 3.4, 3.4)
+
+        label_indexes = sorted({0, count // 2, count - 1})
+        painter.setPen(QColor("#7b8f87"))
+        for index in label_indexes:
+            label = str(self.rows[index]["day"])[5:]
+            painter.drawText(
+                QRectF(points[index].x() - 34, chart.bottom() + 8, 68, 20),
+                Qt.AlignmentFlag.AlignCenter,
+                label,
+            )
+
+
+class OrderTypeDonut(QWidget):
+    COLORS = {"dine_in": "#20a572", "takeaway": "#f0a43a", "delivery": "#7c65d1"}
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.rows = []
+        self.language = "tj"
+        self.empty_text = ""
+        self.setMinimumSize(285, 210)
+
+    def set_data(self, rows, language: str, empty_text: str) -> None:
+        self.rows = list(rows)
+        self.language = language
+        self.empty_text = empty_text
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        total = sum(int(row["orders_count"]) for row in self.rows)
+        if not total:
+            painter.setPen(QColor("#82958d"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.empty_text)
+            return
+        diameter = min(138, self.height() - 48, int(self.width() * 0.48))
+        ring = QRectF(18, (self.height() - diameter) / 2, diameter, diameter)
+        start = 90 * 16
+        for row in self.rows:
+            count = int(row["orders_count"])
+            span = -round(360 * 16 * count / total)
+            color = QColor(self.COLORS.get(row["order_type"], "#8aa59a"))
+            painter.setPen(QPen(color, 18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            painter.drawArc(ring.adjusted(10, 10, -10, -10), start, span)
+            start += span
+        painter.setPen(QColor("#183b31"))
+        font = painter.font()
+        font.setPointSize(17)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(ring, Qt.AlignmentFlag.AlignCenter, str(total))
+
+        font.setPointSize(9)
+        font.setBold(False)
+        painter.setFont(font)
+        legend_x = ring.right() + 22
+        legend_y = max(22, self.height() / 2 - len(self.rows) * 25)
+        for index, row in enumerate(self.rows):
+            y = legend_y + index * 50
+            color = QColor(self.COLORS.get(row["order_type"], "#8aa59a"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(QPointF(legend_x + 5, y + 7), 5, 5)
+            painter.setPen(QColor("#405c52"))
+            painter.drawText(
+                QRectF(legend_x + 17, y - 2, self.width() - legend_x - 20, 20),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                tr(self.language, row["order_type"]),
+            )
+            painter.setPen(QColor("#7b8f87"))
+            count = int(row["orders_count"])
+            painter.drawText(
+                QRectF(legend_x + 17, y + 17, self.width() - legend_x - 20, 20),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"{count} · {count / total:.0%}",
+            )
+
+
 class SummaryCard(QFrame):
     clicked = Signal()
 
-    def __init__(self, title: str, clickable: bool = False) -> None:
+    def __init__(self, title: str, clickable: bool = False, accent: str = "#20a572") -> None:
         super().__init__()
         self.clickable = clickable
         self.setObjectName("SummaryCardClickable" if clickable else "SummaryCard")
         if clickable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(105)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 13, 16, 13)
+        layout.setSpacing(4)
+        title_row = QHBoxLayout()
+        marker = QLabel("●")
+        marker.setStyleSheet(f"color: {accent}; font-size: 11px;")
         self.title = QLabel(title)
-        self.title.setObjectName("PageHint")
+        self.title.setObjectName("DashboardMetricTitle")
+        title_row.addWidget(marker)
+        title_row.addWidget(self.title)
+        title_row.addStretch()
         self.value = QLabel("0")
-        self.value.setObjectName("PageTitle")
-        layout.addWidget(self.title)
+        self.value.setObjectName("DashboardValue")
+        layout.addLayout(title_row)
         layout.addWidget(self.value)
 
     def mousePressEvent(self, event) -> None:
@@ -587,30 +825,104 @@ class ReportsPage(QWidget):
         super().__init__()
         self.service, self.bus, self.language = service, bus, language
         root = QVBoxLayout(self)
+        root.setSpacing(13)
         top = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(1)
         self.title = QLabel(tr(language, "reports"))
         self.title.setObjectName("PageTitle")
-        refresh = QPushButton(tr(language, "refresh"))
-        refresh.setObjectName("SecondaryButton")
-        refresh.clicked.connect(self.refresh)
+        self.hint = QLabel(tr(language, "reports_hint"))
+        self.hint.setObjectName("PageHint")
+        title_box.addWidget(self.title)
+        title_box.addWidget(self.hint)
+        self.period_label = QLabel(tr(language, "period"))
+        self.period_label.setObjectName("PageHint")
+        self.period = QComboBox()
+        self.period.setObjectName("PeriodCombo")
+        self.period.addItem(tr(language, "today"), 1)
+        self.period.addItem(tr(language, "last_7_days"), 7)
+        self.period.addItem(tr(language, "last_30_days"), 30)
+        self.period.addItem(tr(language, "all_time"), 0)
+        self.period.setCurrentIndex(2)
+        self.refresh_button = QPushButton(tr(language, "refresh"))
+        self.refresh_button.setObjectName("SecondaryButton")
+        self.refresh_button.clicked.connect(self.refresh)
         self.export_button = QPushButton(tr(language, "export_excel"))
         self.export_button.setObjectName("SecondaryButton")
         self.export_button.clicked.connect(self.export_excel)
-        top.addWidget(self.title)
+        top.addLayout(title_box)
         top.addStretch()
+        top.addWidget(self.period_label)
+        top.addWidget(self.period)
         top.addWidget(self.export_button)
-        top.addWidget(refresh)
+        top.addWidget(self.refresh_button)
         root.addLayout(top)
         cards = QHBoxLayout()
-        self.orders_card = SummaryCard(tr(language, "orders"), clickable=True)
+        cards.setSpacing(10)
+        self.orders_card = SummaryCard(tr(language, "orders"), clickable=True, accent="#20a572")
         self.orders_card.setToolTip(tr(language, "order_history"))
-        self.orders_card.clicked.connect(lambda: self.open_orders(date.today().isoformat()))
-        self.sales_card = SummaryCard(tr(language, "sales"))
-        self.service_card = SummaryCard(tr(language, "service_total"))
-        self.total_card = SummaryCard(tr(language, "grand_total"))
+        self.orders_card.clicked.connect(self.open_period_orders)
+        self.sales_card = SummaryCard(tr(language, "sales"), accent="#f0a43a")
+        self.service_card = SummaryCard(tr(language, "service_total"), accent="#4f8edc")
+        self.total_card = SummaryCard(tr(language, "grand_total"), accent="#7c65d1")
         for card in (self.orders_card, self.sales_card, self.service_card, self.total_card):
             cards.addWidget(card)
         root.addLayout(cards)
+
+        overview_page = QWidget()
+        overview_layout = QVBoxLayout(overview_page)
+        overview_layout.setContentsMargins(8, 10, 8, 8)
+        overview_layout.setSpacing(10)
+        visual_row = QHBoxLayout()
+        visual_row.setSpacing(10)
+        trend_card = QFrame()
+        trend_card.setObjectName("DashboardPanel")
+        trend_layout = QVBoxLayout(trend_card)
+        trend_title = QLabel(tr(language, "sales_trend"))
+        trend_title.setObjectName("DashboardPanelTitle")
+        self.trend_title = trend_title
+        self.trend_chart = SalesTrendChart()
+        trend_layout.addWidget(trend_title)
+        trend_layout.addWidget(self.trend_chart, 1)
+        donut_card = QFrame()
+        donut_card.setObjectName("DashboardPanel")
+        donut_layout = QVBoxLayout(donut_card)
+        donut_title = QLabel(tr(language, "order_distribution"))
+        donut_title.setObjectName("DashboardPanelTitle")
+        self.donut_title = donut_title
+        self.type_donut = OrderTypeDonut()
+        donut_layout.addWidget(donut_title)
+        donut_layout.addWidget(self.type_donut, 1)
+        visual_row.addWidget(trend_card, 2)
+        visual_row.addWidget(donut_card, 1)
+        overview_layout.addLayout(visual_row, 3)
+
+        recent_card = QFrame()
+        recent_card.setObjectName("DashboardPanel")
+        recent_layout = QVBoxLayout(recent_card)
+        recent_header = QHBoxLayout()
+        self.recent_title = QLabel(tr(language, "recent_orders"))
+        self.recent_title.setObjectName("DashboardPanelTitle")
+        recent_header.addWidget(self.recent_title)
+        recent_header.addStretch()
+        recent_layout.addLayout(recent_header)
+        self.recent_table = QTableWidget(0, 5)
+        self.recent_table.setObjectName("DashboardTable")
+        self.recent_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.recent_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.recent_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.recent_table.verticalHeader().setVisible(False)
+        self.recent_table.setShowGrid(False)
+        self.recent_table.setMaximumHeight(205)
+        recent_header_view = self.recent_table.horizontalHeader()
+        for column in (0, 1, 3):
+            recent_header_view.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        recent_header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        recent_header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.recent_table.cellDoubleClicked.connect(self.open_recent_order)
+        recent_layout.addWidget(self.recent_table)
+        overview_layout.addWidget(recent_card, 2)
+
         self.table = QTableWidget(0, 5)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -658,12 +970,15 @@ class ReportsPage(QWidget):
         types_layout.addWidget(self.type_report)
 
         self.report_tabs = QTabWidget()
+        self.report_tabs.setObjectName("ReportTabs")
+        self.report_tabs.addTab(overview_page, tr(language, "overview"))
         self.report_tabs.addTab(daily_page, tr(language, "by_days"))
         self.report_tabs.addTab(tables_page, tr(language, "by_tables"))
         self.report_tabs.addTab(types_page, tr(language, "by_order_types"))
         root.addWidget(self.report_tabs)
         bus.changed.connect(self.on_changed)
         bus.language_changed.connect(self.set_language)
+        self.period.currentIndexChanged.connect(self.refresh)
         self.refresh()
 
     def on_changed(self, area: str) -> None:
@@ -673,24 +988,39 @@ class ReportsPage(QWidget):
     def set_language(self, language: str) -> None:
         self.language = language
         self.title.setText(tr(language, "reports"))
+        self.hint.setText(tr(language, "reports_hint"))
+        self.period_label.setText(tr(language, "period"))
+        period_keys = ("today", "last_7_days", "last_30_days", "all_time")
+        for index, key in enumerate(period_keys):
+            self.period.setItemText(index, tr(language, key))
         self.orders_card.title.setText(tr(language, "orders"))
         self.orders_card.setToolTip(tr(language, "order_history"))
         self.sales_card.title.setText(tr(language, "sales"))
         self.service_card.title.setText(tr(language, "service_total"))
         self.total_card.title.setText(tr(language, "grand_total"))
         self.export_button.setText(tr(language, "export_excel"))
-        self.report_tabs.setTabText(0, tr(language, "by_days"))
-        self.report_tabs.setTabText(1, tr(language, "by_tables"))
-        self.report_tabs.setTabText(2, tr(language, "by_order_types"))
+        self.refresh_button.setText(tr(language, "refresh"))
+        self.trend_title.setText(tr(language, "sales_trend"))
+        self.donut_title.setText(tr(language, "order_distribution"))
+        self.recent_title.setText(tr(language, "recent_orders"))
+        self.report_tabs.setTabText(0, tr(language, "overview"))
+        self.report_tabs.setTabText(1, tr(language, "by_days"))
+        self.report_tabs.setTabText(2, tr(language, "by_tables"))
+        self.report_tabs.setTabText(3, tr(language, "by_order_types"))
         self.refresh()
 
+    def period_days(self) -> int | None:
+        days = int(self.period.currentData() or 0)
+        return days or None
+
     def refresh(self) -> None:
-        today = self.service.today_summary()
-        self.orders_card.value.setText(str(today["orders_count"]))
-        self.sales_card.value.setText(money(today["subtotal_minor"]))
-        self.service_card.value.setText(money(today["service_minor"]))
-        self.total_card.value.setText(money(today["total_minor"]))
-        rows, totals = self.service.report_rows()
+        period_days = self.period_days()
+        rows, totals = self.service.report_rows(period_days)
+        self.orders_card.value.setText(str(totals["orders_count"]))
+        self.sales_card.value.setText(money(totals["subtotal_minor"]))
+        self.service_card.value.setText(money(totals["service_minor"]))
+        self.total_card.value.setText(money(totals["total_minor"]))
+        self.trend_chart.set_data(rows, tr(self.language, "no_report_data"))
         self.table.setHorizontalHeaderLabels([
             tr(self.language, "date"), tr(self.language, "orders"), tr(self.language, "sales"),
             tr(self.language, "service_total"), tr(self.language, "total")
@@ -712,10 +1042,10 @@ class ReportsPage(QWidget):
         # Последний столбец заполняет оставшуюся ширину — пустой области справа нет.
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.all_time.setText(
-            f"{tr(self.language, 'all_time')}: {totals['orders_count']} · "
+            f"{self.period.currentText()}: {totals['orders_count']} · "
             f"{tr(self.language, 'total')}: {money(totals['total_minor'])} {tr(self.language, 'somoni')}"
         )
-        table_rows = self.service.report_table_rows()
+        table_rows = self.service.report_table_rows(period_days)
         self.table_report.setHorizontalHeaderLabels([
             tr(self.language, "table"), tr(self.language, "orders"), tr(self.language, "sales"),
             tr(self.language, "service_total"), tr(self.language, "total"),
@@ -740,7 +1070,8 @@ class ReportsPage(QWidget):
                     cell.setToolTip(tr(self.language, "order_history"))
                 self.table_report.setItem(row_index, column, cell)
         self.table_report.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        type_rows = self.service.report_order_type_rows()
+        type_rows = self.service.report_order_type_rows(period_days)
+        self.type_donut.set_data(type_rows, self.language, tr(self.language, "no_report_data"))
         self.type_report.setHorizontalHeaderLabels([
             tr(self.language, "order_type"), tr(self.language, "orders"), tr(self.language, "sales"),
             tr(self.language, "service_total"), tr(self.language, "total"),
@@ -765,6 +1096,31 @@ class ReportsPage(QWidget):
                 self.type_report.setItem(row_index, column, cell)
         self.type_report.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
 
+        recent_orders = self.service.report_orders(period_days=period_days, limit=8)
+        self.recent_table.setHorizontalHeaderLabels([
+            "№", tr(self.language, "order_type"), tr(self.language, "customer"),
+            tr(self.language, "paid_time"), tr(self.language, "total"),
+        ])
+        self.recent_table.setRowCount(len(recent_orders))
+        for row_index, order in enumerate(recent_orders):
+            table_name = order["table_tj"] if self.language == "tj" else order["table_ru"]
+            customer = order["customer_name"] or table_name or "—"
+            closed_at = str(order["closed_at"] or "")
+            paid_at = closed_at.replace("T", " ")[:16] or "—"
+            values = [
+                order["id"], tr(self.language, order["order_type"]), customer,
+                paid_at, money(order["total_minor"]),
+            ]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, closed_at[:10])
+                    font = cell.font()
+                    font.setBold(True)
+                    cell.setFont(font)
+                    cell.setForeground(QColor("#087a50"))
+                self.recent_table.setItem(row_index, column, cell)
+
     def open_day_orders(self, row: int, column: int) -> None:
         if column != 1:
             return
@@ -776,8 +1132,22 @@ class ReportsPage(QWidget):
         if column == 1:
             self.open_orders(None)
 
+    def open_period_orders(self) -> None:
+        self.open_orders(None)
+
     def open_orders(self, day: str | None = None) -> None:
-        OrderHistoryDialog(self.service, self.language, day, self).exec()
+        OrderHistoryDialog(
+            self.service,
+            self.language,
+            day,
+            self,
+            period_days=None if day else self.period_days(),
+        ).exec()
+
+    def open_recent_order(self, row: int, _column: int) -> None:
+        order_item = self.recent_table.item(row, 0)
+        if order_item:
+            self.open_orders(order_item.data(Qt.ItemDataRole.UserRole))
 
     def open_table_orders(self, row: int, column: int) -> None:
         if column != 1:
@@ -791,6 +1161,7 @@ class ReportsPage(QWidget):
             parent=self,
             table_id=table_item.data(Qt.ItemDataRole.UserRole),
             table_name=table_item.text(),
+            period_days=self.period_days(),
         ).exec()
 
     def open_type_orders(self, row: int, column: int) -> None:
@@ -806,6 +1177,7 @@ class ReportsPage(QWidget):
             parent=self,
             order_type=order_type,
             table_name=type_item.text(),
+            period_days=self.period_days(),
         ).exec()
 
     def export_excel(self) -> None:
@@ -815,7 +1187,9 @@ class ReportsPage(QWidget):
         if not file_name:
             return
         try:
-            destination = self.service.export_reports(file_name, self.language)
+            destination = self.service.export_reports(
+                file_name, self.language, period_days=self.period_days()
+            )
             QMessageBox.information(
                 self, tr(self.language, "success"), f"{tr(self.language, 'export_done')}\n{destination}"
             )

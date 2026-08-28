@@ -71,6 +71,7 @@ The application is designed for restaurants, cafés, canteens, food courts, and 
 - fast search in both supported languages;
 - configurable price, unit, category, availability, and pinned state;
 - support for portions, pieces, and weight-based quantities;
+- smart weight ordering with 100–500 g presets, exact 10 g input, price per 100 g, and a live amount preview;
 - duplicate-safe Excel re-import using the original item number.
 
 #### Kitchen workflow
@@ -88,11 +89,14 @@ New → Cooking → Ready → waiting for payment
 
 - cash and card payment methods;
 - configurable service percentage;
-- daily sales and all-time totals;
-- breakdown by day and by table;
+- responsive dashboard with KPI cards, revenue trend, order-type distribution, and recent orders;
+- one period selector for today, the last 7 days, the last 30 days, or all time;
+- the selected period is applied consistently to KPIs, charts, detail tables, history, and Excel export;
+- breakdown by day, table, and order type;
 - clickable order counts that open the complete order history;
 - order opening time, payment time, table, payment method, amount, and item composition;
 - immediate refresh after payment or relevant data changes;
+- native Qt charts drawn only when needed, with no web view, polling loop, or heavyweight chart dependency;
 - four-sheet Excel export:
   1. daily summary;
   2. table summary;
@@ -318,6 +322,7 @@ boghy_noz/
 - быстрый поиск на обоих языках;
 - настройка цены, единицы измерения, категории, доступности и закрепления;
 - поддержка порций, штук и весовых позиций;
+- умный ввод веса: пресеты 100–500 г, точное изменение с шагом 10 г, цена за 100 г и мгновенный расчёт суммы;
 - безопасный повторный импорт Excel по исходному номеру позиции.
 
 #### Кухня
@@ -335,11 +340,14 @@ boghy_noz/
 
 - наличная и безналичная оплата;
 - настраиваемый процент обслуживания;
-- показатели за сегодня и за всё время;
-- сводки по дням и по столам;
+- адаптивный дашборд с KPI-карточками, динамикой выручки, распределением типов заказов и последними заказами;
+- единый выбор периода: сегодня, последние 7 дней, последние 30 дней или всё время;
+- выбранный период одинаково применяется к KPI, графикам, подробным таблицам, истории и экспорту Excel;
+- сводки по дням, столам и типам заказов;
 - нажатие на количество заказов открывает полную историю;
 - время открытия и оплаты, стол, способ оплаты, сумма и состав заказа;
 - моментальное обновление после оплаты или изменения данных;
+- нативные графики Qt перерисовываются только при необходимости — без WebView, циклического опроса и тяжёлых библиотек;
 - экспорт Excel с четырьмя листами:
   1. сводка по дням;
   2. сводка по столам;

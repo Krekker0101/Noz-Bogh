@@ -58,6 +58,22 @@ QPushButton#LanguageButton {
 QPushButton#LanguageButton:hover { border: 1px solid #44a981; background: #f5fbf8; }
 QLabel#PageTitle { font-size: 29px; font-weight: 800; color: #15382e; }
 QLabel#PageHint { color: #778b84; }
+QLabel#DashboardMetricTitle {
+    color: #71867e;
+    font-size: 13px;
+    font-weight: 650;
+}
+QLabel#DashboardValue {
+    color: #15382e;
+    font-size: 27px;
+    font-weight: 850;
+}
+QLabel#DashboardPanelTitle {
+    color: #21483b;
+    font-size: 15px;
+    font-weight: 750;
+    padding: 2px 3px;
+}
 QFrame#Card, QFrame#SummaryCard, QFrame#SummaryCardClickable {
     background: #ffffff;
     border: 1px solid #e1e9e5;
@@ -65,6 +81,11 @@ QFrame#Card, QFrame#SummaryCard, QFrame#SummaryCardClickable {
 }
 QFrame#SummaryCard, QFrame#SummaryCardClickable { border-top: 3px solid #32a878; }
 QFrame#SummaryCardClickable:hover { background: #f2fbf6; border: 1px solid #a9d9c4; border-top: 3px solid #16875b; }
+QFrame#DashboardPanel {
+    background: #ffffff;
+    border: 1px solid #e1e9e5;
+    border-radius: 14px;
+}
 QLabel#ReadyWaiting {
     color: #08784f;
     background: #dff3e9;
@@ -130,6 +151,24 @@ QPushButton#CategoryChip:checked {
     color: #08784f;
     border: 1px solid #82c9aa;
 }
+QFrame#WeightPanel {
+    background: #f3faf6;
+    border: 1px solid #cfe7db;
+    border-radius: 11px;
+}
+QLabel#WeightHint { color: #527067; font-size: 12px; font-weight: 650; }
+QLabel#WeightAmount { color: #08784f; font-size: 14px; font-weight: 750; }
+QPushButton#WeightChip {
+    background: #ffffff;
+    color: #356054;
+    border: 1px solid #cfe1d8;
+    border-radius: 8px;
+    padding: 6px 9px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#WeightChip:hover { background: #e7f5ed; border-color: #82c9aa; }
+QPushButton#WeightChip:checked { background: #1c9566; color: #ffffff; border-color: #1c9566; }
 QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox {
     background: #ffffff;
     border: 1px solid #d5e0db;
@@ -140,6 +179,13 @@ QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox {
 }
 QLineEdit:hover, QDoubleSpinBox:hover, QComboBox:hover { border-color: #9fc9b7; }
 QLineEdit:focus, QDoubleSpinBox:focus, QComboBox:focus { border: 2px solid #38a779; }
+QComboBox#PeriodCombo {
+    min-width: 145px;
+    background: #ffffff;
+    color: #245344;
+    font-weight: 650;
+    padding: 8px 12px;
+}
 QTableWidget {
     background: #ffffff;
     alternate-background-color: #f7faf8;
@@ -163,6 +209,27 @@ QTableCornerButton::section {
     border: none;
     border-bottom: 1px solid #dbe5e0;
 }
+QTableWidget#DashboardTable {
+    border: none;
+    border-radius: 8px;
+    alternate-background-color: #f8fbf9;
+}
+QTableWidget#DashboardTable::item { padding: 6px; }
+QTabWidget#ReportTabs::pane {
+    border: none;
+    background: transparent;
+    top: -1px;
+}
+QTabWidget#ReportTabs QTabBar::tab {
+    background: #edf4f0;
+    color: #536b63;
+    padding: 9px 17px;
+    margin: 0 4px 2px 0;
+    border-radius: 9px;
+    font-weight: 650;
+}
+QTabWidget#ReportTabs QTabBar::tab:hover { background: #e2f1e9; color: #147d55; }
+QTabWidget#ReportTabs QTabBar::tab:selected { background: #1c9566; color: #ffffff; }
 QTabWidget::pane { border: 1px solid #dfe8e3; background: #ffffff; border-radius: 10px; }
 QTabBar::tab {
     background: #eef4f1;

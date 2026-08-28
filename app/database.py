@@ -144,6 +144,8 @@ class Database:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_orders_closed ON orders(status, closed_at);
+                CREATE INDEX IF NOT EXISTS idx_orders_table_reporting
+                    ON orders(table_id, status, closed_at);
 
                 CREATE TABLE IF NOT EXISTS order_items (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -434,53 +434,74 @@ class PosService:
                     (next_status[item[0]], item_id),
                 )
 
-    def report_rows(self) -> tuple[list[sqlite3.Row], dict[str, int]]:
+    @staticmethod
+    def _period_start(period_days: int | None) -> str | None:
+        if period_days is None or period_days <= 0:
+            return None
+        return (date.today() - timedelta(days=period_days - 1)).isoformat()
+
+    def report_rows(
+        self, period_days: int | None = None
+    ) -> tuple[list[sqlite3.Row], dict[str, int]]:
+        start_day = self._period_start(period_days)
+        period_sql = " AND closed_at >= ?" if start_day else ""
+        parameters = (start_day,) if start_day else ()
         with self.db.read() as connection:
             rows = connection.execute(
-                """SELECT substr(closed_at, 1, 10) AS day, COUNT(*) AS orders_count,
+                f"""SELECT substr(closed_at, 1, 10) AS day, COUNT(*) AS orders_count,
                           SUM(subtotal_minor) AS subtotal_minor,
                           SUM(service_minor) AS service_minor,
                           SUM(total_minor) AS total_minor
-                   FROM orders WHERE status = 'paid'
-                   GROUP BY substr(closed_at, 1, 10) ORDER BY day DESC"""
+                   FROM orders WHERE status = 'paid' {period_sql}
+                   GROUP BY substr(closed_at, 1, 10) ORDER BY day DESC""",
+                parameters,
             ).fetchall()
             totals = connection.execute(
-                """SELECT COUNT(*) AS orders_count,
+                f"""SELECT COUNT(*) AS orders_count,
                           COALESCE(SUM(subtotal_minor), 0) AS subtotal_minor,
                           COALESCE(SUM(service_minor), 0) AS service_minor,
                           COALESCE(SUM(total_minor), 0) AS total_minor
-                   FROM orders WHERE status = 'paid'"""
+                   FROM orders WHERE status = 'paid' {period_sql}""",
+                parameters,
             ).fetchone()
             return rows, dict(totals)
 
-    def report_table_rows(self) -> list[sqlite3.Row]:
+    def report_table_rows(self, period_days: int | None = None) -> list[sqlite3.Row]:
+        start_day = self._period_start(period_days)
+        period_join = " AND o.closed_at >= ?" if start_day else ""
+        parameters = (start_day,) if start_day else ()
         with self.db.read() as connection:
             return connection.execute(
-                """SELECT t.id AS table_id, t.name_tj, t.name_ru,
+                f"""SELECT t.id AS table_id, t.name_tj, t.name_ru,
                           COUNT(o.id) AS orders_count,
                           COALESCE(SUM(o.subtotal_minor), 0) AS subtotal_minor,
                           COALESCE(SUM(o.service_minor), 0) AS service_minor,
                           COALESCE(SUM(o.total_minor), 0) AS total_minor
                    FROM dining_tables t
                    LEFT JOIN orders o ON o.table_id = t.id AND o.status = 'paid'
-                                      AND o.order_type = 'dine_in'
+                                      AND o.order_type = 'dine_in' {period_join}
                    WHERE t.id > 0
                    GROUP BY t.id, t.name_tj, t.name_ru, t.sort_order
                    HAVING COUNT(o.id) > 0
-                   ORDER BY t.sort_order, t.id"""
+                   ORDER BY t.sort_order, t.id""",
+                parameters,
             ).fetchall()
 
-    def report_order_type_rows(self) -> list[sqlite3.Row]:
+    def report_order_type_rows(self, period_days: int | None = None) -> list[sqlite3.Row]:
+        start_day = self._period_start(period_days)
+        period_sql = " AND closed_at >= ?" if start_day else ""
+        parameters = (start_day,) if start_day else ()
         with self.db.read() as connection:
             return connection.execute(
-                """SELECT order_type, COUNT(*) AS orders_count,
+                f"""SELECT order_type, COUNT(*) AS orders_count,
                           COALESCE(SUM(subtotal_minor), 0) AS subtotal_minor,
                           COALESCE(SUM(service_minor), 0) AS service_minor,
                           COALESCE(SUM(total_minor), 0) AS total_minor
-                   FROM orders WHERE status = 'paid'
+                   FROM orders WHERE status = 'paid' {period_sql}
                    GROUP BY order_type
                    ORDER BY CASE order_type
-                       WHEN 'dine_in' THEN 1 WHEN 'takeaway' THEN 2 ELSE 3 END"""
+                       WHEN 'dine_in' THEN 1 WHEN 'takeaway' THEN 2 ELSE 3 END""",
+                parameters,
             ).fetchall()
 
     def report_orders(
@@ -488,19 +509,33 @@ class PosService:
         day: str | None = None,
         table_id: int | None = None,
         order_type: str | None = None,
+        period_days: int | None = None,
+        limit: int | None = None,
     ) -> list[sqlite3.Row]:
         parameters: list[Any] = []
         filters: list[str] = []
         if day:
-            filters.append("substr(o.closed_at, 1, 10) = ?")
-            parameters.append(day)
+            try:
+                next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+            except ValueError:
+                next_day = day + "\uffff"
+            filters.append("o.closed_at >= ? AND o.closed_at < ?")
+            parameters.extend((day, next_day))
         if table_id is not None:
             filters.append("o.table_id = ?")
             parameters.append(table_id)
         if order_type is not None:
             filters.append("o.order_type = ?")
             parameters.append(order_type)
+        start_day = self._period_start(period_days)
+        if start_day and not day:
+            filters.append("o.closed_at >= ?")
+            parameters.append(start_day)
         extra_filter = "" if not filters else "AND " + " AND ".join(filters)
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = " LIMIT ?"
+            parameters.append(max(1, int(limit)))
         with self.db.read() as connection:
             return connection.execute(
                 f"""SELECT o.id, o.order_type, o.customer_name, o.customer_phone,
@@ -511,7 +546,7 @@ class PosService:
                     FROM orders o
                     JOIN dining_tables t ON t.id = o.table_id
                     WHERE o.status = 'paid' {extra_filter}
-                    ORDER BY o.closed_at DESC, o.id DESC""",
+                    ORDER BY o.closed_at DESC, o.id DESC {limit_sql}""",
                 tuple(parameters),
             ).fetchall()
 
@@ -540,11 +575,13 @@ class PosService:
             ).fetchone()
             return dict(row)
 
-    def export_reports(self, path: Path, language: str) -> Path:
-        rows, totals = self.report_rows()
-        table_rows = self.report_table_rows()
-        type_rows = self.report_order_type_rows()
-        all_orders = self.report_orders()
+    def export_reports(
+        self, path: Path, language: str, period_days: int | None = None
+    ) -> Path:
+        rows, totals = self.report_rows(period_days)
+        table_rows = self.report_table_rows(period_days)
+        type_rows = self.report_order_type_rows(period_days)
+        all_orders = self.report_orders(period_days=period_days)
         labels = {
             "tj": ["Сана", "Фармоишҳо", "Фурӯш", "Хизматрасонӣ", "Ҳамагӣ"],
             "ru": ["Дата", "Заказы", "Продажи", "Обслуживание", "Итого"],

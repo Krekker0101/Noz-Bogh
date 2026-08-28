@@ -97,6 +97,7 @@ class OrderHistoryDialog(QDialog):
         table_id: int | None = None,
         table_name: str | None = None,
         order_type: str | None = None,
+        period_days: int | None = None,
     ) -> None:
         super().__init__(parent)
         self.service = service
@@ -110,7 +111,9 @@ class OrderHistoryDialog(QDialog):
         title.setObjectName("PageTitle")
         root.addWidget(title)
 
-        self.orders = service.report_orders(day, table_id, order_type)
+        self.orders = service.report_orders(
+            day, table_id, order_type, period_days=period_days
+        )
         self.orders_table = QTableWidget(0, 8)
         self.orders_table.setHorizontalHeaderLabels([
             "№", tr(language, "order_type"), tr(language, "table"),
