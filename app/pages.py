@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import partial
-from datetime import date
+from datetime import date, datetime
 
 from PySide6.QtCore import (
     QAbstractAnimation,
@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .dialogs import AdminLoginDialog, AdminPanelDialog, ExternalOrderDialog, OrderHistoryDialog
+from .dialogs import AdminLoginDialog, AdminPanelDialog, ExternalOrderDialog, OrderHistoryDialog, ReservationDialog, WaiterSelectionDialog
 from .i18n import error_text, tr
 from .services import PosService, line_total_minor, money, price_text
 
@@ -86,7 +86,7 @@ class ReadyTableCard(QFrame):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        QTimer.singleShot(0, self._start_ready_animation)
+        # Готовый заказ должен быть стабильным и легко читаться; внимание задаётся стилем.
 
     def _start_ready_animation(self) -> None:
         if self._animation and self._animation.state() == QAbstractAnimation.State.Running:
@@ -136,8 +136,12 @@ class HallPage(QWidget):
         self.delivery_button = QPushButton(tr(language, "new_delivery"))
         self.takeaway_button.clicked.connect(partial(self._new_external_order, "takeaway"))
         self.delivery_button.clicked.connect(partial(self._new_external_order, "delivery"))
+        self.reserve_button = QPushButton(tr(language, "new_reservation"))
+        self.reserve_button.setObjectName("SecondaryButton")
+        self.reserve_button.clicked.connect(self._new_reservation)
         external_layout.addWidget(self.external_title)
         external_layout.addStretch()
+        external_layout.addWidget(self.reserve_button)
         external_layout.addWidget(self.takeaway_button)
         external_layout.addWidget(self.delivery_button)
         root.addWidget(external_bar)
@@ -161,6 +165,7 @@ class HallPage(QWidget):
         self.language = language
         self.title.setText(tr(language, "hall"))
         self.external_title.setText(tr(language, "active_external_orders"))
+        self.reserve_button.setText(tr(language, "new_reservation"))
         self.takeaway_button.setText(tr(language, "new_takeaway"))
         self.delivery_button.setText(tr(language, "new_delivery"))
         self.refresh()
@@ -169,14 +174,22 @@ class HallPage(QWidget):
         clear_layout(self.grid)
         external_orders = self.service.external_orders()
         tables = self.service.tables()
+        reservations = self.service.reservations(date.today())
+        reservations_by_table = {}
+        now = datetime.now().isoformat(timespec="minutes")
+        for reservation in reservations:
+            if reservation["end_at"] > now:
+                reservations_by_table.setdefault(reservation["table_id"], []).append(reservation)
         columns = 4
         position = 0
         for order in external_orders:
             card = QFrame()
             card.setObjectName("TableOccupied")
-            card.setMinimumHeight(145)
+            card.setMinimumHeight(170)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             layout = QVBoxLayout(card)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(8)
             order_type = QLabel(
                 f"{tr(self.language, order['order_type'])} · {tr(self.language, 'order')} №{order['id']}"
             )
@@ -206,13 +219,16 @@ class HallPage(QWidget):
             card = ReadyTableCard() if ready else QFrame()
             if not ready:
                 card.setObjectName("TableOccupied" if occupied else "TableFree")
-            card.setMinimumHeight(145)
+            card.setMinimumHeight(190 if ready else 170)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             layout = QVBoxLayout(card)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(8)
             name = QLabel(table["name_tj"] if self.language == "tj" else table["name_ru"])
             name.setObjectName("TableName")
             status_key = "order_ready" if ready else ("occupied" if occupied else "free")
             status = QLabel(tr(self.language, status_key))
+            status.setWordWrap(True)
             status.setObjectName(
                 "TableStatusReady" if ready else ("TableStatusOccupied" if occupied else "TableStatusFree")
             )
@@ -220,22 +236,59 @@ class HallPage(QWidget):
             layout.addWidget(status)
             if occupied:
                 layout.addWidget(QLabel(f"{tr(self.language, 'total')}: {money(table['total_minor'])}"))
+                waiter_text = table["waiter_name"] or tr(self.language, "waiter_unassigned")
+                waiter_label = QLabel(f"{tr(self.language, 'served_by')}: {waiter_text}")
+                waiter_label.setObjectName("PageHint")
+                layout.addWidget(waiter_label)
             if ready:
                 ready_hint = QLabel(tr(self.language, "ready_to_serve"))
                 ready_hint.setObjectName("ReadyServeHint")
                 layout.addWidget(ready_hint)
+            upcoming = reservations_by_table.get(table["id"], [])
+            if upcoming:
+                reservation = upcoming[0]
+                guest = QLabel(f"{tr(self.language, 'reserved')}: {reservation['start_at'][11:16]}–{reservation['end_at'][11:16]} · {reservation['guest_name']}")
+                guest.setObjectName("ReservationHint")
+                layout.addWidget(guest)
             layout.addStretch()
+            actions = QHBoxLayout()
             button = QPushButton(tr(self.language, "open"))
-            button.clicked.connect(partial(self._open_table, table["id"]))
-            layout.addWidget(button)
+            button.clicked.connect(partial(self._open_table, table["id"], occupied))
+            actions.addWidget(button)
+            if occupied:
+                waiter_button = QPushButton(tr(self.language, "assign_waiter"))
+                waiter_button.setObjectName("SecondaryButton")
+                waiter_button.clicked.connect(partial(self._change_waiter, table["order_id"]))
+                actions.addWidget(waiter_button)
+            if not ready:
+                reserve = QPushButton(tr(self.language, "reserve_short"))
+                reserve.setObjectName("SecondaryButton")
+                reserve.clicked.connect(partial(self._new_reservation, table["id"]))
+                actions.addWidget(reserve)
+            if upcoming:
+                cancel = QPushButton(tr(self.language, "cancel_reservation"))
+                cancel.setObjectName("DangerButton")
+                cancel.clicked.connect(partial(self._cancel_reservation, upcoming[0]["id"]))
+                actions.addWidget(cancel)
+            layout.addLayout(actions)
             self.grid.addWidget(card, position // columns, position % columns)
             position += 1
         for column in range(columns):
             self.grid.setColumnStretch(column, 1)
 
-    def _open_table(self, table_id: int) -> None:
+    def _open_table(self, table_id: int, occupied: bool = False) -> None:
+        waiter_id = None
+        if not occupied:
+            waiters = self.service.waiters()
+            if not waiters:
+                QMessageBox.information(self, tr(self.language, "select_waiter"), tr(self.language, "no_waiters"))
+                return
+            dialog = WaiterSelectionDialog(self.language, waiters, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            waiter_id = dialog.waiter_id()
         try:
-            order_id = self.service.open_order(table_id)
+            order_id = self.service.open_order(table_id, waiter_id)
             self.bus.changed.emit("orders")
             self.table_opened.emit(order_id)
         except ValueError as error:
@@ -251,6 +304,45 @@ class HallPage(QWidget):
             self.table_opened.emit(order_id)
         except ValueError as error:
             QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))
+
+    def _change_waiter(self, order_id: int) -> None:
+        waiters = self.service.waiters()
+        if not waiters:
+            QMessageBox.information(self, tr(self.language, "select_waiter"), tr(self.language, "no_waiters"))
+            return
+        dialog = WaiterSelectionDialog(self.language, waiters, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.service.assign_order_waiter(order_id, dialog.waiter_id())
+            self.bus.changed.emit("orders")
+            self.refresh()
+        except ValueError as error:
+            QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))
+
+    def _new_reservation(self, table_id: int | None = None) -> None:
+        dialog = ReservationDialog(self.language, self.service.tables(), self)
+        if table_id is not None:
+            index = dialog.table.findData(table_id)
+            if index >= 0:
+                dialog.table.setCurrentIndex(index)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.service.reserve_table(*dialog.values())
+            self.bus.changed.emit("tables")
+            self.refresh()
+        except ValueError as error:
+            QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))
+
+    def _cancel_reservation(self, reservation_id: int) -> None:
+        answer = QMessageBox.question(self, tr(self.language, "cancel_reservation"),
+                                      tr(self.language, "cancel_reservation") + "?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.service.cancel_reservation(reservation_id)
+        self.bus.changed.emit("tables")
+        self.refresh()
 
 
 class OrderPage(QWidget):
@@ -375,6 +467,10 @@ class OrderPage(QWidget):
         order_layout.addWidget(self.subtotal)
         order_layout.addWidget(self.service_label)
         order_layout.addWidget(self.total)
+        self.payment_hint = QLabel()
+        self.payment_hint.setObjectName("PaymentWaiting")
+        self.payment_hint.setWordWrap(True)
+        order_layout.addWidget(self.payment_hint)
         pay_line = QHBoxLayout()
         self.payment = QComboBox()
         self.payment.addItem(tr(language, "cash"), "cash")
@@ -565,6 +661,8 @@ class OrderPage(QWidget):
         meta_parts = []
         if order["order_type"] != "dine_in":
             meta_parts.append(tr(self.language, order["order_type"]))
+        if order["waiter_name"]:
+            meta_parts.append(f"{tr(self.language, 'served_by')}: {order['waiter_name']}")
         if order["customer_name"]:
             meta_parts.append(f"{tr(self.language, 'customer_name')}: {order['customer_name']}")
         if order["customer_phone"]:
@@ -592,7 +690,11 @@ class OrderPage(QWidget):
         self.subtotal.setText(f"{tr(self.language, 'subtotal')}: {money(order['subtotal_minor'])}")
         self.service_label.setText(f"{tr(self.language, 'service')} ({order['service_pct']}%): {money(order['service_minor'])}")
         self.total.setText(f"{tr(self.language, 'total')}: {money(order['total_minor'])} {tr(self.language, 'somoni')}")
-        self.pay_button.setEnabled(bool(items))
+        all_ready = bool(items) and all(item["kitchen_status"] == "ready" for item in items)
+        self.pay_button.setEnabled(all_ready)
+        self.pay_button.setToolTip("" if all_ready else tr(self.language, "payment_waiting_kitchen"))
+        self.payment_hint.setVisible(bool(items) and not all_ready)
+        self.payment_hint.setText(tr(self.language, "payment_waiting_kitchen"))
 
     def remove_item(self, item_id: int) -> None:
         try:
@@ -678,8 +780,13 @@ class KitchenPage(QWidget):
         for index, item in enumerate(rows):
             card = QFrame()
             card.setObjectName("Card")
-            card.setStyleSheet(f"QFrame#Card {{ border-left: 7px solid {colors[item['kitchen_status']]}; }}")
+            status_name = item["kitchen_status"]
+            card.setObjectName("KitchenReady" if status_name == "ready" else "KitchenCard")
+            card.setStyleSheet(f"QFrame#{card.objectName()} {{ border-left: 7px solid {colors[status_name]}; }}")
+            card.setMinimumHeight(190)
             layout = QVBoxLayout(card)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(8)
             table = item["table_tj"] if self.language == "tj" else item["table_ru"]
             if item["order_type"] != "dine_in":
                 table = f"{tr(self.language, item['order_type'])} · {tr(self.language, 'order')} №{item['order_id']}"
@@ -688,6 +795,7 @@ class KitchenPage(QWidget):
             table_label.setObjectName("PageHint")
             dish = QLabel(name)
             dish.setObjectName("TableName")
+            dish.setWordWrap(True)
             layout.addWidget(table_label)
             customer = " · ".join(
                 value for value in (
@@ -700,7 +808,9 @@ class KitchenPage(QWidget):
                 layout.addWidget(customer_label)
             layout.addWidget(dish)
             layout.addWidget(QLabel(f"{item['quantity']} {item['unit']}"))
-            layout.addWidget(QLabel(tr(self.language, item["kitchen_status"])))
+            state = QLabel(tr(self.language, item["kitchen_status"]))
+            state.setObjectName("KitchenStatusReady" if status_name == "ready" else "KitchenStatus")
+            layout.addWidget(state)
             if item["kitchen_status"] == "ready":
                 waiting = QLabel(tr(self.language, "awaiting_payment"))
                 waiting.setObjectName("ReadyWaiting")
@@ -1041,12 +1151,25 @@ class ReportsPage(QWidget):
         types_layout.setContentsMargins(0, 8, 0, 0)
         types_layout.addWidget(self.type_report)
 
+        self.waiter_report = QTableWidget(0, 5)
+        self.waiter_report.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.waiter_report.setAlternatingRowColors(True)
+        self.waiter_report.verticalHeader().setVisible(False)
+        waiter_header = self.waiter_report.horizontalHeader()
+        for column in range(5):
+            waiter_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        waiters_page = QWidget()
+        waiters_layout = QVBoxLayout(waiters_page)
+        waiters_layout.setContentsMargins(0, 8, 0, 0)
+        waiters_layout.addWidget(self.waiter_report)
+
         self.report_tabs = QTabWidget()
         self.report_tabs.setObjectName("ReportTabs")
         self.report_tabs.addTab(overview_page, tr(language, "overview"))
         self.report_tabs.addTab(daily_page, tr(language, "by_days"))
         self.report_tabs.addTab(tables_page, tr(language, "by_tables"))
         self.report_tabs.addTab(types_page, tr(language, "by_order_types"))
+        self.report_tabs.addTab(waiters_page, tr(language, "waiters"))
         root.addWidget(self.report_tabs)
         bus.changed.connect(self.on_changed)
         bus.language_changed.connect(self.set_language)
@@ -1079,6 +1202,7 @@ class ReportsPage(QWidget):
         self.report_tabs.setTabText(1, tr(language, "by_days"))
         self.report_tabs.setTabText(2, tr(language, "by_tables"))
         self.report_tabs.setTabText(3, tr(language, "by_order_types"))
+        self.report_tabs.setTabText(4, tr(language, "waiters"))
         self.refresh()
 
     def period_days(self) -> int | None:
@@ -1167,6 +1291,18 @@ class ReportsPage(QWidget):
                     cell.setToolTip(tr(self.language, "order_history"))
                 self.type_report.setItem(row_index, column, cell)
         self.type_report.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+
+        waiter_rows = self.service.waiter_report_rows(period_days)
+        self.waiter_report.setHorizontalHeaderLabels([
+            tr(self.language, "waiters"), tr(self.language, "orders"), tr(self.language, "tables_admin"),
+            tr(self.language, "sales"), tr(self.language, "waiter_wage"),
+        ])
+        self.waiter_report.setRowCount(len(waiter_rows))
+        for row_index, row in enumerate(waiter_rows):
+            values = [row["waiter_name"], row["orders_count"], row["tables_count"],
+                      money(row["revenue_minor"]), money(row["wage_minor"])]
+            for column, value in enumerate(values):
+                self.waiter_report.setItem(row_index, column, QTableWidgetItem(str(value)))
 
         recent_orders = self.service.report_orders(period_days=period_days, limit=8)
         self.recent_table.setHorizontalHeaderLabels([

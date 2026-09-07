@@ -41,6 +41,11 @@ class ServiceTests(unittest.TestCase):
     def item_id(self, source_number: int) -> int:
         return next(row["id"] for row in self.service.menu_items() if row["source_number"] == source_number)
 
+    def _ready_and_pay(self, order_id: int, payment: str) -> None:
+        with self.database.transaction() as connection:
+            connection.execute("UPDATE order_items SET kitchen_status = 'ready' WHERE order_id = ?", (order_id,))
+        self.service.pay_order(order_id, payment)
+
     def test_imports_exactly_54_menu_items_in_two_languages(self) -> None:
         rows = self.service.menu_items()
         self.assertEqual(len(rows), 54)
@@ -94,7 +99,7 @@ class ServiceTests(unittest.TestCase):
     def test_paid_order_appears_in_reports_immediately(self) -> None:
         order_id = self.service.open_order(1)
         self.service.add_order_item(order_id, self.item_id(1), "2")
-        self.service.pay_order(order_id, "cash")
+        self._ready_and_pay(order_id, "cash")
         rows, totals = self.service.report_rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(totals["orders_count"], 1)
@@ -103,7 +108,7 @@ class ServiceTests(unittest.TestCase):
     def test_report_period_filters_dashboard_details_and_export(self) -> None:
         old_order = self.service.open_order(1)
         self.service.add_order_item(old_order, self.item_id(1), "1")
-        self.service.pay_order(old_order, "cash")
+        self._ready_and_pay(old_order, "cash")
         with self.database.transaction() as connection:
             connection.execute(
                 "UPDATE orders SET closed_at = ? WHERE id = ?",
@@ -112,7 +117,7 @@ class ServiceTests(unittest.TestCase):
 
         current_order = self.service.open_order(2)
         self.service.add_order_item(current_order, self.item_id(1), "2")
-        self.service.pay_order(current_order, "card")
+        self._ready_and_pay(current_order, "card")
 
         rows, totals = self.service.report_rows(period_days=7)
         self.assertEqual(len(rows), 1)
@@ -133,7 +138,7 @@ class ServiceTests(unittest.TestCase):
     def test_report_order_details_include_time_table_and_items(self) -> None:
         order_id = self.service.open_order(1)
         self.service.add_order_item(order_id, self.item_id(1), "2")
-        self.service.pay_order(order_id, "card")
+        self._ready_and_pay(order_id, "card")
         orders = self.service.report_orders()
         self.assertEqual(orders[0]["id"], order_id)
         self.assertTrue(orders[0]["opened_at"])
@@ -147,10 +152,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.service.report_table_rows(), [])
         first_order = self.service.open_order(1)
         self.service.add_order_item(first_order, self.item_id(1), "1")
-        self.service.pay_order(first_order, "cash")
+        self._ready_and_pay(first_order, "cash")
         second_order = self.service.open_order(2)
         self.service.add_order_item(second_order, self.item_id(1), "2")
-        self.service.pay_order(second_order, "card")
+        self._ready_and_pay(second_order, "card")
         rows = self.service.report_table_rows()
         self.assertEqual(len(rows), 2)
         table_one = next(row for row in rows if row["table_id"] == 1)
@@ -210,7 +215,7 @@ class ServiceTests(unittest.TestCase):
             "delivery", "Саид", "+992900000000", "хиёбони Исмоили Сомонӣ 1"
         )
         self.service.add_order_item(order_id, self.item_id(1), "1")
-        self.service.pay_order(order_id, "card")
+        self._ready_and_pay(order_id, "card")
         self.assertEqual(self.service.report_table_rows(), [])
         type_rows = self.service.report_order_type_rows()
         self.assertEqual(len(type_rows), 1)
@@ -250,13 +255,35 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.save_admin_user(user["id"], "admin", "", False, user["id"])
 
+    def test_waiter_role_assignment_and_seven_percent_report(self) -> None:
+        admin = self.service.authenticate("admin", "admin")
+        waiter_id = self.service.save_admin_user(
+            None, "waiter-a", "waiter-password", True, admin["id"], job_role="WAITER"
+        )
+        self.service.save_admin_user(
+            None, "cook-a", "cook-password", True, admin["id"], job_role="COOK"
+        )
+        self.assertEqual([row["id"] for row in self.service.waiters()], [waiter_id])
+
+        order_id = self.service.open_order(1, waiter_id)
+        self.service.add_order_item(order_id, self.item_id(1), "1")
+        with self.database.transaction() as connection:
+            connection.execute("UPDATE order_items SET kitchen_status = 'ready' WHERE order_id = ?", (order_id,))
+        self.service.pay_order(order_id, "cash")
+
+        order, _ = self.service.order_details(order_id)
+        self.assertEqual((order["waiter_id"], order["waiter_name"]), (waiter_id, "waiter-a"))
+        report = self.service.waiter_report_rows()
+        self.assertEqual((report[0]["orders_count"], report[0]["tables_count"]), (1, 1))
+        self.assertEqual((report[0]["revenue_minor"], report[0]["wage_minor"]), (1650, 116))
+
     def test_database_integrity(self) -> None:
         self.assertTrue(self.database.integrity_check())
 
     def test_report_export_is_valid_excel(self) -> None:
         order_id = self.service.open_order(1)
         self.service.add_order_item(order_id, self.item_id(1), "1")
-        self.service.pay_order(order_id, "cash")
+        self._ready_and_pay(order_id, "cash")
         destination = Path(self.temp.name) / "report.xlsx"
         self.service.export_reports(destination, "tj")
         self.assertTrue(destination.exists())
@@ -276,7 +303,7 @@ class ServiceTests(unittest.TestCase):
             "delivery", "Мадина", "+992901112233", "Душанбе, Рӯдакӣ 20", "Ошёнаи 2"
         )
         self.service.add_order_item(order_id, self.item_id(1), "1")
-        self.service.pay_order(order_id, "cash")
+        self._ready_and_pay(order_id, "cash")
         destination = Path(self.temp.name) / "delivery-report.xlsx"
         self.service.export_reports(destination, "tj")
         import openpyxl

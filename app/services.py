@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,20 @@ from .menu_data import category_hint, russian_name
 PRICE_SCALE = 10_000_000
 MONEY_SCALE = Decimal("100")
 SERVICE_POINT_IDS = {"takeaway": -1, "delivery": -2}
+JOB_ROLES = ("ADMIN", "CLEANER", "DISHWASHER", "COOK", "WAITER")
+DEFAULT_DAILY_RATE_MINOR = {
+    "ADMIN": 0, "CLEANER": 7000, "DISHWASHER": 6000, "COOK": 10000, "WAITER": 0,
+}
+
+
+def job_role_label(language: str, role: str) -> str:
+    labels = {
+        "ru": {"ADMIN": "Администратор", "CLEANER": "Уборщица", "DISHWASHER": "Посудомойщица",
+               "COOK": "Повар", "WAITER": "Официант"},
+        "tj": {"ADMIN": "Маъмур", "CLEANER": "Фаррош", "DISHWASHER": "Зарфшӯй",
+               "COOK": "Ошпаз", "WAITER": "Пешхизмат"},
+    }
+    return labels.get(language, labels["ru"]).get(role, role)
 
 
 def decimal_value(value: Any) -> Decimal:
@@ -240,7 +254,7 @@ class PosService:
         where = "WHERE t.id > 0 AND t.is_active = 1" if active_only else "WHERE t.id > 0"
         with self.db.read() as connection:
             return connection.execute(
-                f"""SELECT t.*, o.id AS order_id, o.total_minor,
+                f"""SELECT t.*, o.id AS order_id, o.total_minor, o.waiter_id, o.waiter_name,
                            CASE WHEN o.id IS NOT NULL
                                   AND EXISTS (
                                       SELECT 1 FROM order_items ready_item
@@ -256,6 +270,72 @@ class PosService:
                     LEFT JOIN orders o ON o.table_id = t.id AND o.status = 'open'
                     {where} ORDER BY t.sort_order, t.id"""
             ).fetchall()
+
+    def reservations(self, day: date | None = None) -> list[sqlite3.Row]:
+        parameters: list[Any] = []
+        where = "r.status = 'confirmed'"
+        if day:
+            day_start = datetime.combine(day, datetime.min.time()).isoformat(timespec="minutes")
+            day_end = datetime.combine(day + timedelta(days=1), datetime.min.time()).isoformat(timespec="minutes")
+            where += " AND r.start_at < ? AND r.end_at > ?"
+            parameters.extend((day_end, day_start))
+        with self.db.read() as connection:
+            return connection.execute(
+                f"""SELECT r.*, t.name_tj, t.name_ru FROM reservations r
+                    JOIN dining_tables t ON t.id = r.table_id
+                    WHERE {where} ORDER BY r.start_at, r.table_id""", parameters
+            ).fetchall()
+
+    def reserve_table(
+        self, table_id: int, start_at: str, end_at: str,
+        guest_name: str, guest_phone: str = "", notes: str = "",
+    ) -> int:
+        guest_name, guest_phone, notes = guest_name.strip(), guest_phone.strip(), notes.strip()
+        try:
+            start = datetime.fromisoformat(start_at)
+            end = datetime.fromisoformat(end_at)
+        except ValueError as error:
+            raise ValueError("Укажите корректные дату и время бронирования") from error
+        if not guest_name:
+            raise ValueError("Укажите имя гостя")
+        if end <= start:
+            raise ValueError("Время окончания должно быть позже времени начала")
+        if start < datetime.now():
+            raise ValueError("Нельзя создать бронирование в прошлом")
+        with self.db.transaction() as connection:
+            table = connection.execute(
+                "SELECT id FROM dining_tables WHERE id = ? AND is_active = 1", (table_id,)
+            ).fetchone()
+            if not table:
+                raise ValueError("Стол не найден")
+            conflict = connection.execute(
+                """SELECT 1 FROM reservations WHERE table_id = ? AND status = 'confirmed'
+                   AND start_at < ? AND end_at > ? LIMIT 1""",
+                (table_id, end.isoformat(timespec="minutes"), start.isoformat(timespec="minutes")),
+            ).fetchone()
+            if conflict:
+                raise ValueError("Этот стол уже забронирован на выбранное время")
+            active_order = connection.execute(
+                """SELECT 1 FROM orders WHERE table_id = ? AND status = 'open'
+                   AND order_type = 'dine_in' LIMIT 1""", (table_id,)
+            ).fetchone()
+            if active_order and start <= datetime.now() <= end:
+                raise ValueError("Стол уже занят открытым заказом")
+            cursor = connection.execute(
+                """INSERT INTO reservations
+                   (table_id, guest_name, guest_phone, start_at, end_at, notes, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (table_id, guest_name, guest_phone, start.isoformat(timespec="minutes"),
+                 end.isoformat(timespec="minutes"), notes, now_iso()),
+            )
+            return int(cursor.lastrowid)
+
+    def cancel_reservation(self, reservation_id: int) -> None:
+        with self.db.transaction() as connection:
+            connection.execute(
+                "UPDATE reservations SET status = 'cancelled' WHERE id = ? AND status = 'confirmed'",
+                (reservation_id,),
+            )
 
     def save_table(
         self, table_id: int | None, name_tj: str, name_ru: str, active: bool, admin_id: int
@@ -282,7 +362,7 @@ class PosService:
             self._audit(connection, admin_id, action, "dining_table", table_id, None)
         return int(table_id)
 
-    def open_order(self, table_id: int) -> int:
+    def open_order(self, table_id: int, waiter_id: int | None = None) -> int:
         with self.db.transaction() as connection:
             row = connection.execute(
                 "SELECT id FROM orders WHERE table_id = ? AND status = 'open'", (table_id,)
@@ -294,14 +374,53 @@ class PosService:
             ).fetchone()
             if not table:
                 raise ValueError("Стол не найден")
+            now = datetime.now().isoformat(timespec="minutes")
+            reservation = connection.execute(
+                """SELECT guest_name, end_at FROM reservations
+                   WHERE table_id = ? AND status = 'confirmed'
+                     AND start_at <= ? AND end_at > ? LIMIT 1""",
+                (table_id, now, now),
+            ).fetchone()
+            if reservation:
+                raise ValueError(f"Стол забронирован до {reservation['end_at'][11:16]} ({reservation['guest_name']})")
+            waiter_name = ""
+            if waiter_id is not None:
+                waiter = connection.execute(
+                    """SELECT id, username FROM admin_users
+                       WHERE id = ? AND job_role = 'WAITER' AND is_active = 1""", (waiter_id,)
+                ).fetchone()
+                if not waiter:
+                    raise ValueError("Выбранный официант недоступен")
+                waiter_name = waiter["username"]
             service_pct = self._setting_from(connection, "service_pct", "10")
             cursor = connection.execute(
                 """INSERT INTO orders
-                   (table_id, order_type, status, service_pct, opened_at)
-                   VALUES (?, 'dine_in', 'open', ?, ?)""",
-                (table_id, service_pct, now_iso()),
+                   (table_id, order_type, status, service_pct, waiter_id, waiter_name, opened_at)
+                   VALUES (?, 'dine_in', 'open', ?, ?, ?, ?)""",
+                (table_id, service_pct, waiter_id, waiter_name, now_iso()),
             )
             return int(cursor.lastrowid)
+
+    def waiters(self) -> list[sqlite3.Row]:
+        with self.db.read() as connection:
+            return connection.execute(
+                """SELECT id, username FROM admin_users
+                   WHERE job_role = 'WAITER' AND is_active = 1 ORDER BY username"""
+            ).fetchall()
+
+    def assign_order_waiter(self, order_id: int, waiter_id: int) -> None:
+        with self.db.transaction() as connection:
+            self._require_open_order(connection, order_id)
+            waiter = connection.execute(
+                """SELECT id, username FROM admin_users
+                   WHERE id = ? AND job_role = 'WAITER' AND is_active = 1""", (waiter_id,)
+            ).fetchone()
+            if not waiter:
+                raise ValueError("Выбранный официант недоступен")
+            connection.execute(
+                "UPDATE orders SET waiter_id = ?, waiter_name = ? WHERE id = ?",
+                (waiter["id"], waiter["username"], order_id),
+            )
 
     def open_external_order(
         self,
@@ -407,6 +526,12 @@ class PosService:
             ).fetchone()[0]
             if not count:
                 raise ValueError("Нельзя оплатить пустой заказ")
+            unfinished = connection.execute(
+                "SELECT COUNT(*) FROM order_items WHERE order_id = ? AND kitchen_status != 'ready'",
+                (order_id,),
+            ).fetchone()[0]
+            if unfinished:
+                raise ValueError("Нельзя оплатить заказ: кухня ещё не отметила все блюда как готовые")
             self._recalculate(connection, order_id)
             connection.execute(
                 """UPDATE orders SET status = 'paid', payment_method = ?, closed_at = ?
@@ -577,13 +702,31 @@ class PosService:
                 f"""SELECT o.id, o.order_type, o.customer_name, o.customer_phone,
                            o.delivery_address, o.notes,
                            o.opened_at, o.closed_at, o.payment_method,
-                           o.subtotal_minor, o.service_minor, o.total_minor,
+                           o.subtotal_minor, o.service_minor, o.total_minor, o.waiter_id, o.waiter_name,
                            t.id AS table_id, t.name_tj AS table_tj, t.name_ru AS table_ru
                     FROM orders o
                     JOIN dining_tables t ON t.id = o.table_id
                     WHERE o.status = 'paid' {extra_filter}
                     ORDER BY o.closed_at DESC, o.id DESC {limit_sql}""",
                 tuple(parameters),
+            ).fetchall()
+
+    def waiter_report_rows(self, period_days: int | None = None) -> list[sqlite3.Row]:
+        start_day = self._period_start(period_days)
+        where, parameters = "", []
+        if start_day:
+            where, parameters = "AND o.closed_at >= ?", [start_day]
+        with self.db.read() as connection:
+            return connection.execute(
+                f"""SELECT o.waiter_id, o.waiter_name, COUNT(*) AS orders_count,
+                           COUNT(DISTINCT o.table_id) AS tables_count,
+                           COALESCE(SUM(o.total_minor), 0) AS revenue_minor,
+                           CAST((COALESCE(SUM(o.total_minor), 0) * 7 + 50) / 100 AS INTEGER) AS wage_minor
+                    FROM orders o
+                    WHERE o.status = 'paid' AND o.order_type = 'dine_in'
+                      AND o.waiter_id IS NOT NULL {where}
+                    GROUP BY o.waiter_id, o.waiter_name
+                    ORDER BY revenue_minor DESC, o.waiter_name COLLATE NOCASE""", parameters
             ).fetchall()
 
     def report_order_items(self, order_id: int) -> list[sqlite3.Row]:
@@ -755,7 +898,8 @@ class PosService:
     def admin_users(self) -> list[sqlite3.Row]:
         with self.db.read() as connection:
             return connection.execute(
-                "SELECT id, username, is_active, created_at, updated_at FROM admin_users ORDER BY username"
+                """SELECT id, username, job_role, daily_rate_minor, is_active, created_at, updated_at
+                   FROM admin_users ORDER BY job_role, username"""
             ).fetchall()
 
     def save_admin_user(
@@ -765,29 +909,33 @@ class PosService:
         password: str,
         active: bool,
         acting_admin_id: int,
+        job_role: str = "ADMIN",
     ) -> int:
         username = username.strip()
+        job_role = job_role.upper()
+        if job_role not in JOB_ROLES:
+            raise ValueError("Некорректная роль сотрудника")
         if not username or (user_id is None and not password):
             raise ValueError("Обязательные поля не заполнены")
         timestamp = now_iso()
         try:
             with self.db.transaction() as connection:
-                if not active:
+                if not active or job_role != "ADMIN":
                     active_count = connection.execute(
-                        "SELECT COUNT(*) FROM admin_users WHERE is_active = 1"
+                        "SELECT COUNT(*) FROM admin_users WHERE is_active = 1 AND job_role = 'ADMIN'"
                     ).fetchone()[0]
-                    was_active = user_id and connection.execute(
-                        "SELECT is_active FROM admin_users WHERE id = ?", (user_id,)
-                    ).fetchone()[0]
-                    if active_count <= 1 and was_active:
+                    previous = user_id and connection.execute(
+                        "SELECT is_active, job_role FROM admin_users WHERE id = ?", (user_id,)
+                    ).fetchone()
+                    if active_count <= 1 and previous and previous[0] and previous[1] == "ADMIN":
                         raise ValueError("Нельзя отключить последний активный аккаунт")
                 if user_id is None:
                     salt, digest = hash_password(password)
                     cursor = connection.execute(
                         """INSERT INTO admin_users
-                           (username, password_salt, password_hash, is_active, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?)""",
-                        (username, salt, digest, int(active), timestamp, timestamp),
+                           (username, password_salt, password_hash, job_role, daily_rate_minor, is_active, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (username, salt, digest, job_role, DEFAULT_DAILY_RATE_MINOR[job_role], int(active), timestamp, timestamp),
                     )
                     user_id = cursor.lastrowid
                     action = "admin.create"
@@ -795,14 +943,15 @@ class PosService:
                     salt, digest = hash_password(password)
                     connection.execute(
                         """UPDATE admin_users SET username = ?, password_salt = ?, password_hash = ?,
-                           is_active = ?, updated_at = ? WHERE id = ?""",
-                        (username, salt, digest, int(active), timestamp, user_id),
+                           job_role = ?, daily_rate_minor = ?, is_active = ?, updated_at = ? WHERE id = ?""",
+                        (username, salt, digest, job_role, DEFAULT_DAILY_RATE_MINOR[job_role], int(active), timestamp, user_id),
                     )
                     action = "admin.credentials_update"
                 else:
                     connection.execute(
-                        "UPDATE admin_users SET username = ?, is_active = ?, updated_at = ? WHERE id = ?",
-                        (username, int(active), timestamp, user_id),
+                        """UPDATE admin_users SET username = ?, job_role = ?, daily_rate_minor = ?,
+                           is_active = ?, updated_at = ? WHERE id = ?""",
+                        (username, job_role, DEFAULT_DAILY_RATE_MINOR[job_role], int(active), timestamp, user_id),
                     )
                     action = "admin.update"
                 self._audit(connection, acting_admin_id, action, "admin_user", user_id, None)

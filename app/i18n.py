@@ -285,8 +285,46 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 }
 
 
+_RESERVATION_LABELS = {
+    "ru": {
+        "new_reservation": "Забронировать стол", "reservation_title": "Новое бронирование",
+        "reservation_date": "Дата брони", "from_time": "Начало", "to_time": "Окончание",
+        "reserve": "Забронировать", "reserve_short": "Бронь", "reserved": "Забронирован",
+        "guest_name_hint": "Имя гостя", "cancel_reservation": "Отменить бронь",
+        "network_title": "Устройства в сети", "device_name": "Имя устройства",
+        "scan_devices": "Обновить список", "connect_device": "Подключиться", "connection_sent": "Запрос отправлен",
+        "device_online": "Устройство онлайн", "device_offline": "Устройство отключилось",
+        "payment_waiting_kitchen": "Оплата станет доступна после готовности всех блюд на кухне",
+        "owner_login": "Логин владельца", "owner_password": "Пароль владельца", "database_connected": "Подключено к общей базе",
+        "employee_role": "Должность", "select_waiter": "Выберите официанта", "assign_waiter": "Назначить",
+        "select_waiter_hint": "Этот официант будет закреплён за заказом и получит 7% с оплаченной суммы.",
+        "no_waiters": "Нет доступных официантов. Сначала создайте сотрудника с ролью «Официант».",
+        "served_by": "Обслуживает", "waiter_unassigned": "Официант не назначен", "waiters": "Официанты",
+        "waiter_wage": "Заработок (7%)",
+    },
+    "tj": {
+        "new_reservation": "Брон кардани миз", "reservation_title": "Бронкунии нав",
+        "reservation_date": "Санаи брон", "from_time": "Аз соати", "to_time": "То соати",
+        "reserve": "Брон кардан", "reserve_short": "Брон", "reserved": "Брон шудааст",
+        "guest_name_hint": "Номи меҳмон", "cancel_reservation": "Бекор кардани брон",
+        "network_title": "Дастгоҳҳои шабака", "device_name": "Номи дастгоҳ",
+        "scan_devices": "Навсозии рӯйхат", "connect_device": "Пайваст шудан", "connection_sent": "Дархост фиристода шуд",
+        "device_online": "Дастгоҳ онлайн шуд", "device_offline": "Дастгоҳ ҷудо шуд",
+        "payment_waiting_kitchen": "Пардохт пас аз омода шудани ҳамаи таомҳо дар ошхона дастрас мешавад",
+        "owner_login": "Номи корбар", "owner_password": "Рамзи соҳиби пойгоҳ", "database_connected": "Ба пойгоҳи умумӣ пайваст шуд",
+        "employee_role": "Вазифа", "select_waiter": "Пешхизматро интихоб кунед", "assign_waiter": "Таъин кардан",
+        "select_waiter_hint": "Ин пешхизмат ба фармоиш вобаста мешавад ва 7% аз маблағи пардохтшуда мегирад.",
+        "no_waiters": "Пешхизмати дастрас нест. Аввал кормандро бо вазифаи «Пешхизмат» созед.",
+        "served_by": "Хизмат мерасонад", "waiter_unassigned": "Пешхизмат таъин нашудааст", "waiters": "Пешхизматҳо",
+        "waiter_wage": "Музд (7%)",
+    },
+}
+
+
 def tr(language: str, key: str) -> str:
-    return TRANSLATIONS.get(language, TRANSLATIONS["tj"]).get(key, key)
+    return TRANSLATIONS.get(language, TRANSLATIONS["tj"]).get(
+        key, _RESERVATION_LABELS.get(language, _RESERVATION_LABELS["ru"]).get(key, key)
+    )
 
 
 _TAJIK_ERRORS = {

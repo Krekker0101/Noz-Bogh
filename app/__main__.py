@@ -68,7 +68,12 @@ def main() -> int:
                 service.import_excel(excel)
         window = MainWindow(service)
         window.show()
-        return app.exec()
+        try:
+            return app.exec()
+        except KeyboardInterrupt:
+            # A console Ctrl+C is a normal shutdown, not an application crash.
+            window.network.shutdown()
+            return 0
     except Exception as error:
         QMessageBox.critical(None, APP_NAME, f"Не удалось запустить приложение:\n{error}")
         return 1

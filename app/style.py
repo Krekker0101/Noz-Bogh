@@ -32,6 +32,15 @@ QLabel#BrandSub {
     letter-spacing: 1px;
     padding: 0 8px 22px 8px;
 }
+QLabel#NetworkNotice {
+    color: #176943;
+    background: #e2f5e9;
+    border: 1px solid #a6d9ba;
+    border-radius: 9px;
+    padding: 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
 QPushButton#NavButton {
     color: #587068;
     background: transparent;
@@ -94,6 +103,36 @@ QLabel#ReadyWaiting {
     padding: 8px;
     font-weight: 700;
 }
+QLabel#PaymentWaiting {
+    color: #8b6517;
+    background: #fff6d9;
+    border: 1px solid #efd48b;
+    border-radius: 9px;
+    padding: 9px 11px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QFrame#KitchenCard, QFrame#KitchenReady {
+    background: #ffffff;
+    border: 1px solid #e0e8e4;
+    border-radius: 15px;
+}
+QFrame#KitchenReady { background: #f0fff6; border: 2px solid #55b783; }
+QLabel#KitchenStatus {
+    color: #a16c17;
+    background: #fff6d9;
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-weight: 700;
+}
+QLabel#KitchenStatusReady {
+    color: #08784f;
+    background: #dff3e9;
+    border: 1px solid #9bd2b9;
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-weight: 800;
+}
 QLabel#LogoPreview {
     background: #ffffff;
     border: 1px solid #d5e0db;
@@ -131,6 +170,23 @@ QLabel#ReadyServeHint {
     padding: 5px 8px;
     font-weight: 700;
 }
+QLabel#ReservationHint {
+    color: #8b6517;
+    background: #fff4cf;
+    border: 1px solid #efd48b;
+    border-radius: 7px;
+    padding: 5px 7px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QListWidget {
+    background: #ffffff;
+    border: 1px solid #dfe8e3;
+    border-radius: 11px;
+    padding: 5px;
+}
+QListWidget::item { padding: 11px 12px; border-radius: 8px; }
+QListWidget::item:selected { background: #dff3e9; color: #08784f; }
 QPushButton {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #23a873, stop:1 #16875b);
     color: #ffffff;
@@ -155,6 +211,8 @@ QPushButton#PayButton {
     font-size: 16px;
     padding: 13px;
 }
+QFrame#TableReady QPushButton { min-height: 34px; padding: 7px 12px; }
+QFrame#TableReady QLabel#TableStatusReady { font-size: 15px; padding: 5px 0; }
 QPushButton#CategoryChip {
     background: #f0f5f2;
     color: #4b655c;

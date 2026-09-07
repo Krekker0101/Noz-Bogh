@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QLocale, QPropertyAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QLocale, QPropertyAnimation, QTimer, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtTextToSpeech import QTextToSpeech
-from PySide6.QtWidgets import QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from .branding import active_icon, active_logo_path, apply_branding
 from .config import APP_NAME, APP_VERSION
 from .i18n import tr
+from .dialogs import NetworkDialog
 from .pages import DataBus, HallPage, KitchenPage, OrderPage, ReportsPage, SettingsPage
 from .services import PosService
+from .network import NetworkHub
 
 
 class AnimatedStackedWidget(QStackedWidget):
@@ -51,6 +53,10 @@ class MainWindow(QMainWindow):
         if self.language not in {"tj", "ru"}:
             self.language = "tj"
         self.bus = DataBus()
+        self.network = NetworkHub(service=service, parent=self)
+        self.network.remote_changed.connect(self.bus.changed.emit)
+        self.network.peer_found.connect(self.show_peer_notification)
+        self.network.peer_lost.connect(self.show_peer_left_notification)
         self.setWindowTitle(APP_NAME)
         icon = active_icon()
         if not icon.isNull():
@@ -79,6 +85,7 @@ class MainWindow(QMainWindow):
         self.order.back_requested.connect(self.show_hall)
         self.nav_buttons[0].setChecked(True)
         self.bus.changed.connect(self.on_data_changed)
+        self.bus.changed.connect(self.network.broadcast_changed)
         self.speech = QTextToSpeech(self)
         self.speech.setLocale(QLocale(QLocale.Language.Russian, QLocale.Country.Russia))
         self.speech.setRate(-0.08)
@@ -126,7 +133,7 @@ class MainWindow(QMainWindow):
             button = QPushButton(tr(self.language, key))
             button.setObjectName("NavButton")
             button.setCheckable(True)
-            button.clicked.connect(lambda checked=False, page=index: self.show_page(page))
+            button.clicked.connect(lambda checked=False, page=index: self._navigate(page))
             self.button_group.addButton(button, index)
             self.nav_buttons.append(button)
             layout.addWidget(button)
@@ -134,12 +141,42 @@ class MainWindow(QMainWindow):
         self.language_button = QPushButton(tr(self.language, "language"))
         self.language_button.setObjectName("LanguageButton")
         self.language_button.clicked.connect(self.toggle_language)
+        self.network_button = QPushButton(tr(self.language, "network_title"))
+        self.network_button.setObjectName("LanguageButton")
+        self.network_button.clicked.connect(self.open_network)
+        layout.addWidget(self.network_button)
+        self.network_notice = QLabel()
+        self.network_notice.setObjectName("NetworkNotice")
+        self.network_notice.setWordWrap(True)
+        self.network_notice.hide()
+        layout.addWidget(self.network_notice)
         layout.addWidget(self.language_button)
         version = QLabel(f"v{APP_VERSION.rsplit('.', 1)[0]} · LOCAL")
         version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         version.setStyleSheet("color: #79a995; font-size: 11px; padding-top: 8px;")
         layout.addWidget(version)
         return sidebar
+
+    def _navigate(self, index: int) -> None:
+        if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.open_detached_page(index)
+        else:
+            self.show_page(index)
+
+    def open_detached_page(self, index: int) -> None:
+        pages = (HallPage, KitchenPage, ReportsPage, SettingsPage)
+        keys = ("hall", "kitchen", "reports", "settings")
+        window = QMainWindow(self)
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        window.setWindowTitle(f"{tr(self.language, keys[index])} · {APP_NAME}")
+        page = pages[index](self.service, self.bus, self.language)
+        window.setCentralWidget(page)
+        window.resize(1100, 760)
+        window.show()
+        if not hasattr(self, "detached_windows"):
+            self.detached_windows = []
+        self.detached_windows.append(window)
+        window.destroyed.connect(lambda: self.detached_windows.remove(window) if window in self.detached_windows else None)
 
     def show_page(self, index: int) -> None:
         self.stack.transition_to(index)
@@ -167,7 +204,37 @@ class MainWindow(QMainWindow):
         for button, key in zip(self.nav_buttons, ("hall", "kitchen", "reports", "settings")):
             button.setText(tr(self.language, key))
         self.language_button.setText(tr(self.language, "language"))
+        self.network_button.setText(tr(self.language, "network_title"))
         self.bus.language_changed.emit(self.language)
+
+    def open_network(self) -> None:
+        dialog = NetworkDialog(self.language, self.network, self)
+        dialog.connected.connect(self.switch_to_remote_service)
+        dialog.exec()
+
+    def switch_to_remote_service(self, peer_id: str, username: str, password: str) -> None:
+        try:
+            remote = self.network.remote_service(peer_id, username, password)
+        except (OSError, ValueError) as error:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, tr(self.language, "error"), str(error))
+            return
+        self.service = remote
+        for page in (self.hall, self.kitchen, self.reports, self.settings, self.order):
+            page.service = remote
+        self.network_notice.setText(tr(self.language, "database_connected"))
+        self.network_notice.show()
+        self.show_page(0)
+
+    def show_peer_notification(self, name: str) -> None:
+        self.network_notice.setText(f"● {tr(self.language, 'device_online')}: {name}")
+        self.network_notice.show()
+        QTimer.singleShot(5000, self.network_notice.hide)
+
+    def show_peer_left_notification(self, name: str) -> None:
+        self.network_notice.setText(f"○ {tr(self.language, 'device_offline')}: {name}")
+        self.network_notice.show()
+        QTimer.singleShot(5000, self.network_notice.hide)
 
     def on_data_changed(self, area: str) -> None:
         if area != "branding":

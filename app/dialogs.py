@@ -4,11 +4,12 @@ import sqlite3
 from datetime import datetime
 from decimal import Decimal
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, QTime, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -17,10 +18,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTimeEdit,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -28,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from .i18n import error_text, tr
 from .branding import active_logo_path, reset_custom_logo, save_custom_logo
-from .services import PosService, price_text
+from .services import JOB_ROLES, PosService, job_role_label, price_text
 
 
 def display_timestamp(value: str | None) -> str:
@@ -38,6 +42,130 @@ def display_timestamp(value: str | None) -> str:
         return datetime.fromisoformat(value).strftime("%d.%m.%Y  %H:%M:%S")
     except ValueError:
         return value
+
+
+class ReservationDialog(QDialog):
+    def __init__(self, language: str, tables, parent=None) -> None:
+        super().__init__(parent)
+        self.language = language
+        self.setWindowTitle(tr(language, "new_reservation"))
+        self.setMinimumWidth(430)
+        layout = QVBoxLayout(self)
+        title = QLabel(tr(language, "reservation_title"))
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+        form = QFormLayout()
+        self.table = QComboBox()
+        for table in tables:
+            name = table["name_tj"] if language == "tj" else table["name_ru"]
+            self.table.addItem(name, table["id"])
+        self.day = QDateEdit(QDate.currentDate())
+        self.day.setCalendarPopup(True)
+        self.day.setMinimumDate(QDate.currentDate())
+        self.start = QTimeEdit(QTime(19, 0))
+        self.end = QTimeEdit(QTime(21, 0))
+        for field in (self.start, self.end):
+            field.setDisplayFormat("HH:mm")
+        self.name = QLineEdit()
+        self.name.setPlaceholderText(tr(language, "guest_name_hint"))
+        self.phone = QLineEdit()
+        self.phone.setPlaceholderText("+992 ...")
+        self.notes = QLineEdit()
+        self.notes.setPlaceholderText(tr(language, "optional"))
+        form.addRow(tr(language, "table"), self.table)
+        form.addRow(tr(language, "reservation_date"), self.day)
+        form.addRow(tr(language, "from_time"), self.start)
+        form.addRow(tr(language, "to_time"), self.end)
+        form.addRow(tr(language, "customer_name"), self.name)
+        form.addRow(tr(language, "customer_phone"), self.phone)
+        form.addRow(tr(language, "notes"), self.notes)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr(language, "reserve"))
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+
+    def values(self) -> tuple[int, str, str, str, str, str]:
+        day = self.day.date().toPython()
+        start = datetime.combine(day, self.start.time().toPython()).isoformat(timespec="minutes")
+        end = datetime.combine(day, self.end.time().toPython()).isoformat(timespec="minutes")
+        return self.table.currentData(), start, end, self.name.text(), self.phone.text(), self.notes.text()
+
+
+class WaiterSelectionDialog(QDialog):
+    def __init__(self, language: str, waiters, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr(language, "select_waiter"))
+        self.setMinimumWidth(390)
+        layout = QVBoxLayout(self)
+        title = QLabel(tr(language, "select_waiter"))
+        title.setObjectName("PageTitle")
+        hint = QLabel(tr(language, "select_waiter_hint"))
+        hint.setObjectName("PageHint")
+        hint.setWordWrap(True)
+        self.waiter = QComboBox()
+        for waiter in waiters:
+            self.waiter.addItem(waiter["username"], waiter["id"])
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addWidget(self.waiter)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr(language, "assign_waiter"))
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+
+    def waiter_id(self) -> int:
+        return int(self.waiter.currentData())
+
+
+class NetworkDialog(QDialog):
+    connected = Signal(str, str, str)
+    def __init__(self, language: str, network, parent=None) -> None:
+        super().__init__(parent)
+        self.language, self.network = language, network
+        self.setWindowTitle(tr(language, "network_title"))
+        self.setMinimumSize(470, 360)
+        layout = QVBoxLayout(self)
+        title = QLabel(tr(language, "network_title"))
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+        layout.addWidget(QLabel(f"{tr(language, 'device_name')}: {network.device_name}"))
+        self.list = QListWidget()
+        layout.addWidget(self.list)
+        form = QFormLayout()
+        self.username = QLineEdit("admin")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText(tr(language, "owner_password"))
+        form.addRow(tr(language, "owner_login"), self.username)
+        form.addRow(tr(language, "owner_password"), self.password)
+        layout.addLayout(form)
+        row = QHBoxLayout()
+        refresh = QPushButton(tr(language, "scan_devices"))
+        connect = QPushButton(tr(language, "connect_device"))
+        connect.clicked.connect(self.connect_selected)
+        refresh.clicked.connect(self.refresh)
+        row.addWidget(refresh)
+        row.addWidget(connect)
+        layout.addLayout(row)
+        network.peers_changed.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.list.clear()
+        for peer in sorted(self.network.peers.values(), key=lambda item: item["name"].lower()):
+            item = QListWidgetItem(f"{peer['name']}  ·  {peer['host']}")
+            item.setData(Qt.ItemDataRole.UserRole, peer["id"])
+            self.list.addItem(item)
+
+    def connect_selected(self) -> None:
+        item = self.list.currentItem()
+        if item:
+            peer_id = item.data(Qt.ItemDataRole.UserRole)
+            self.connected.emit(peer_id, self.username.text(), self.password.text())
+            self.accept()
 
 
 class ExternalOrderDialog(QDialog):
@@ -225,7 +353,7 @@ class AdminLoginDialog(QDialog):
 
     def try_login(self) -> None:
         self.user = self.service.authenticate(self.username.text(), self.password.text())
-        if not self.user:
+        if not self.user or self.user["job_role"] != "ADMIN":
             QMessageBox.warning(self, tr(self.language, "error"), tr(self.language, "invalid_login"))
             self.password.clear()
             self.password.setFocus()
@@ -331,10 +459,15 @@ class AccountEditDialog(QDialog):
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password.setPlaceholderText(tr(language, "leave_blank") if user else tr(language, "password"))
+        self.role = QComboBox()
+        for role in JOB_ROLES:
+            self.role.addItem(job_role_label(language, role), role)
+        self.role.setCurrentIndex(max(0, self.role.findData(user["job_role"] if user else "WAITER")))
         self.active = QCheckBox(tr(language, "active"))
         self.active.setChecked(bool(user["is_active"]) if user else True)
         form.addRow(tr(language, "username"), self.username)
         form.addRow(tr(language, "new_password" if user else "password"), self.password)
+        form.addRow(tr(language, "employee_role"), self.role)
         form.addRow("", self.active)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -382,6 +515,12 @@ class AdminPanelDialog(QDialog):
         edit.clicked.connect(self.edit_selected_menu)
         buttons.addWidget(add)
         buttons.addWidget(edit)
+        self.account_role_filter = QComboBox()
+        self.account_role_filter.addItem(tr(self.language, "all"), "")
+        for role in JOB_ROLES:
+            self.account_role_filter.addItem(job_role_label(self.language, role), role)
+        self.account_role_filter.currentIndexChanged.connect(self._refresh_accounts)
+        buttons.addWidget(self.account_role_filter)
         buttons.addStretch()
         layout.addLayout(buttons)
         self.menu_table = QTableWidget(0, 7)
@@ -455,8 +594,8 @@ class AdminPanelDialog(QDialog):
         buttons.addWidget(edit)
         buttons.addStretch()
         layout.addLayout(buttons)
-        self.accounts_table = QTableWidget(0, 2)
-        self.accounts_table.setHorizontalHeaderLabels([tr(self.language, "username"), tr(self.language, "active")])
+        self.accounts_table = QTableWidget(0, 3)
+        self.accounts_table.setHorizontalHeaderLabels([tr(self.language, "username"), tr(self.language, "employee_role"), tr(self.language, "active")])
         self.accounts_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.accounts_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.accounts_table.doubleClicked.connect(self.edit_selected_account)
@@ -549,7 +688,8 @@ class AdminPanelDialog(QDialog):
                 self.tables_table.setItem(row_index, column, cell)
 
     def _refresh_accounts(self) -> None:
-        rows = self.service.admin_users()
+        role = self.account_role_filter.currentData() if hasattr(self, "account_role_filter") else ""
+        rows = [row for row in self.service.admin_users() if not role or row["job_role"] == role]
         self.account_rows = rows
         self.accounts_table.setRowCount(len(rows))
         for row_index, user in enumerate(rows):
@@ -558,6 +698,10 @@ class AdminPanelDialog(QDialog):
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, user["id"])
                 self.accounts_table.setItem(row_index, column, cell)
+            role_cell = QTableWidgetItem(job_role_label(self.language, user["job_role"]))
+            self.accounts_table.setItem(row_index, 1, role_cell)
+            active_cell = QTableWidgetItem("✓" if user["is_active"] else "—")
+            self.accounts_table.setItem(row_index, 2, active_cell)
 
     def _selected(self, table: QTableWidget, rows) -> sqlite3.Row | None:
         row_index = table.currentRow()
@@ -632,8 +776,10 @@ class AdminPanelDialog(QDialog):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            self.service.save_admin_user(account["id"] if account else None, dialog.username.text(),
-                                         dialog.password.text(), dialog.active.isChecked(), self.admin_id)
+            self.service.save_admin_user(
+                account["id"] if account else None, dialog.username.text(), dialog.password.text(),
+                dialog.active.isChecked(), self.admin_id, job_role=dialog.role.currentData(),
+            )
             self._refresh_accounts()
         except ValueError as error:
             QMessageBox.warning(self, tr(self.language, "error"), error_text(self.language, error))

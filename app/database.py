@@ -13,7 +13,7 @@ from typing import Iterator
 from .config import BACKUP_DIR, DATABASE_PATH, ensure_directories
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 
 
 def now_iso() -> str:
@@ -85,6 +85,8 @@ class Database:
                     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     password_salt BLOB NOT NULL,
                     password_hash BLOB NOT NULL,
+                    job_role TEXT NOT NULL DEFAULT 'ADMIN',
+                    daily_rate_minor INTEGER NOT NULL DEFAULT 0,
                     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -138,6 +140,8 @@ class Database:
                     subtotal_minor INTEGER NOT NULL DEFAULT 0,
                     service_minor INTEGER NOT NULL DEFAULT 0,
                     total_minor INTEGER NOT NULL DEFAULT 0,
+                    waiter_id INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+                    waiter_name TEXT NOT NULL DEFAULT '',
                     payment_method TEXT CHECK (payment_method IN ('cash', 'card') OR payment_method IS NULL),
                     opened_at TEXT NOT NULL,
                     closed_at TEXT
@@ -146,6 +150,22 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_orders_closed ON orders(status, closed_at);
                 CREATE INDEX IF NOT EXISTS idx_orders_table_reporting
                     ON orders(table_id, status, closed_at);
+
+                CREATE TABLE IF NOT EXISTS reservations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    table_id INTEGER NOT NULL REFERENCES dining_tables(id),
+                    guest_name TEXT NOT NULL,
+                    guest_phone TEXT NOT NULL DEFAULT '',
+                    start_at TEXT NOT NULL,
+                    end_at TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'confirmed'
+                        CHECK (status IN ('confirmed', 'cancelled')),
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_reservations_table_time
+                    ON reservations(table_id, status, start_at, end_at);
 
                 CREATE TABLE IF NOT EXISTS order_items (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,6 +213,20 @@ class Database:
             ):
                 if column not in order_columns:
                     connection.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+            for column, definition in (
+                ("waiter_id", "INTEGER REFERENCES admin_users(id) ON DELETE SET NULL"),
+                ("waiter_name", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in order_columns:
+                    connection.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+            admin_columns = {row[1] for row in connection.execute("PRAGMA table_info(admin_users)")}
+            if "job_role" not in admin_columns:
+                connection.execute("ALTER TABLE admin_users ADD COLUMN job_role TEXT NOT NULL DEFAULT 'ADMIN'")
+            if "daily_rate_minor" not in admin_columns:
+                connection.execute("ALTER TABLE admin_users ADD COLUMN daily_rate_minor INTEGER NOT NULL DEFAULT 0")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_orders_waiter_reporting ON orders(waiter_id, status, closed_at)"
+            )
             connection.execute("DROP INDEX IF EXISTS idx_one_open_order_per_table")
             connection.execute(
                 """CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_order_per_table
